@@ -1,0 +1,9 @@
+[package]
+name = "dddh-core"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency local GBDP Formula 2 (d4)-based dDDH estimator"
+
+[[bin]]
+name = "dddh-core"
+path = "src/main.rs"

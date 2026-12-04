@@ -1,0 +1,394 @@
+#!/usr/bin/env Rscript
+# validate_benchmark.R — Separate Stage A (Distance Agreement) and Stage B (Prediction Agreement)
+# validation against GGDC 3.0 benchmark outputs, plus optional skani prefilter recall sweep.
+
+suppressPackageStartupMessages({
+  library(optparse)
+  library(data.table)
+  library(jsonlite)
+  library(ggplot2)
+})
+
+option_list <- list(
+  make_option("--local-tsv", type = "character", default = NULL,
+              help = "Local dddh-core (or calibrated) TSV"),
+  make_option("--benchmark-tsv", type = "character", default = NULL,
+              help = "GGDC 3.0 reference TSV/CSV"),
+  make_option("--skani-tsv", type = "character", default = NULL,
+              help = "Optional skani ANI TSV (cols: query_label, ref_label, skani_ani)"),
+  make_option("--out-dir", type = "character", default = "04_results/validation",
+              help = "Output directory for summary JSON, MD report, and plots [default: %default]")
+)
+
+cli_options <- parse_args(OptionParser(option_list = option_list))
+if (is.null(cli_options$`local-tsv`) || is.null(cli_options$`benchmark-tsv`)) {
+  stop("Both --local-tsv and --benchmark-tsv are required.")
+}
+
+strip_fasta_extension <- function(input_paths) {
+  base_names <- basename(as.character(input_paths))
+  sub("\\.(fa|fna|fasta|fas)(\\.gz)?$", "", base_names, ignore.case = TRUE)
+}
+
+build_canonical_pair_key <- function(query_labels, reference_labels) {
+  clean_query <- strip_fasta_extension(query_labels)
+  clean_reference <- strip_fasta_extension(reference_labels)
+  ifelse(
+    clean_query <= clean_reference,
+    paste0(clean_query, "||", clean_reference),
+    paste0(clean_reference, "||", clean_query)
+  )
+}
+
+compute_agreement_metrics <- function(raw_observed, raw_predicted, metric_label) {
+  valid_mask <- is.finite(raw_observed) & is.finite(raw_predicted)
+  valid_count <- sum(valid_mask)
+  if (valid_count < 2L) {
+    return(list(metric = metric_label, n = valid_count, note = "Insufficient finite observations"))
+  }
+  observed_values <- raw_observed[valid_mask]
+  predicted_values <- raw_predicted[valid_mask]
+  differences <- predicted_values - observed_values
+  mean_bias <- mean(differences)
+  diff_std_dev <- sd(differences)
+  list(
+    metric = metric_label,
+    n = valid_count,
+    pearson_r = suppressWarnings(cor(observed_values, predicted_values, method = "pearson")),
+    spearman_rho = suppressWarnings(cor(observed_values, predicted_values, method = "spearman")),
+    mae = mean(abs(differences)),
+    rmse = sqrt(mean(differences^2)),
+    max_abs_err = max(abs(differences)),
+    bland_altman_bias = mean_bias,
+    bland_altman_loa_low = mean_bias - 1.96 * diff_std_dev,
+    bland_altman_loa_high = mean_bias + 1.96 * diff_std_dev
+  )
+}
+
+compute_cutoff_concordance <- function(raw_observed_pct, raw_predicted_pct, threshold_pct, grey_low = NULL, grey_high = NULL) {
+  valid_mask <- is.finite(raw_observed_pct) & is.finite(raw_predicted_pct)
+  if (sum(valid_mask) == 0L) return(NULL)
+  observed_pct <- raw_observed_pct[valid_mask]
+  predicted_pct <- raw_predicted_pct[valid_mask]
+  observed_positive <- observed_pct >= threshold_pct
+  predicted_positive <- predicted_pct >= threshold_pct
+
+  true_positives <- sum(observed_positive & predicted_positive)
+  true_negatives <- sum(!observed_positive & !predicted_positive)
+  false_positives <- sum(!observed_positive & predicted_positive)
+  false_negatives <- sum(observed_positive & !predicted_positive)
+  total_pairs <- length(observed_pct)
+  accuracy <- (true_positives + true_negatives) / total_pairs
+  expected_agreement <- (
+    (true_positives + false_positives) * (true_positives + false_negatives) +
+      (false_negatives + true_negatives) * (false_positives + true_negatives)
+  ) / (total_pairs^2)
+  cohens_kappa <- if (expected_agreement < 1.0) {
+    (accuracy - expected_agreement) / (1.0 - expected_agreement)
+  } else 1.0
+
+  concordance_summary <- list(
+    cutoff_pct = threshold_pct,
+    n = total_pairs,
+    tp = true_positives,
+    tn = true_negatives,
+    fp = false_positives,
+    fn = false_negatives,
+    concordance = accuracy,
+    sensitivity = if ((true_positives + false_negatives) > 0) {
+      true_positives / (true_positives + false_negatives)
+    } else NA_real_,
+    specificity = if ((true_negatives + false_positives) > 0) {
+      true_negatives / (true_negatives + false_positives)
+    } else NA_real_,
+    cohens_kappa = cohens_kappa
+  )
+
+  if (!is.null(grey_low) && !is.null(grey_high)) {
+    non_grey_mask <- (observed_pct < grey_low) | (observed_pct > grey_high)
+    if (sum(non_grey_mask) > 0L) {
+      concordance_summary$non_grey_n <- sum(non_grey_mask)
+      concordance_summary$non_grey_concordance <- mean(
+        (observed_pct[non_grey_mask] >= threshold_pct) ==
+          (predicted_pct[non_grey_mask] >= threshold_pct)
+      )
+    }
+  }
+  concordance_summary
+}
+
+local_pair_table <- fread(cli_options$`local-tsv`)
+benchmark_table <- fread(cli_options$`benchmark-tsv`)
+
+if ("pair_id" %in% names(benchmark_table) && "pair_id" %in% names(local_pair_table)) {
+  joined_table <- merge(
+    local_pair_table,
+    benchmark_table,
+    by = "pair_id",
+    suffixes = c("", "_ggdc")
+  )
+} else {
+  local_pair_table[, .pair_key := build_canonical_pair_key(query_label, ref_label)]
+  query_col_name <- if ("query_fasta" %in% names(benchmark_table)) "query_fasta" else "query_label"
+  ref_col_name <- if ("ref_fasta" %in% names(benchmark_table)) "ref_fasta" else "ref_label"
+  benchmark_table[, .pair_key := build_canonical_pair_key(get(query_col_name), get(ref_col_name))]
+  joined_table <- merge(
+    local_pair_table,
+    benchmark_table,
+    by = ".pair_key",
+    suffixes = c("", "_ggdc")
+  )
+}
+
+if (nrow(joined_table) == 0L) {
+  stop("Zero pairs matched between --local-tsv and --benchmark-tsv.")
+}
+
+dir.create(cli_options$`out-dir`, recursive = TRUE, showWarnings = FALSE)
+
+# Stage A: Distance Agreement
+stage_a_summary <- list(
+  d0 = if ("ggdc_d0" %in% names(joined_table)) {
+    compute_agreement_metrics(joined_table$ggdc_d0, joined_table$d0, "d0")
+  } else NULL,
+  d4 = if ("ggdc_d4" %in% names(joined_table)) {
+    compute_agreement_metrics(joined_table$ggdc_d4, joined_table$d4, "d4")
+  } else NULL,
+  d6 = if ("ggdc_d6" %in% names(joined_table)) {
+    compute_agreement_metrics(joined_table$ggdc_d6, joined_table$d6, "d6")
+  } else NULL,
+  delta_gc = if ("ggdc_delta_gc" %in% names(joined_table)) {
+    compute_agreement_metrics(joined_table$ggdc_delta_gc, joined_table$delta_gc, "delta_gc")
+  } else NULL
+)
+
+# Stage B: Prediction Agreement (only if calibrated predictions exist)
+stage_b_summary <- list(available = FALSE)
+if ("dddh_f2_pct" %in% names(joined_table) &&
+    any(is.finite(joined_table$dddh_f2_pct)) &&
+    "ggdc_dddh_f2" %in% names(joined_table)) {
+  stage_b_summary$available <- TRUE
+  stage_b_summary$f2_dddh <- compute_agreement_metrics(
+    joined_table$ggdc_dddh_f2,
+    joined_table$dddh_f2_pct,
+    "dddh_f2_pct"
+  )
+  stage_b_summary$species_70 <- compute_cutoff_concordance(
+    joined_table$ggdc_dddh_f2,
+    joined_table$dddh_f2_pct,
+    70.0,
+    65.0,
+    75.0
+  )
+  stage_b_summary$subspecies_79 <- compute_cutoff_concordance(
+    joined_table$ggdc_dddh_f2,
+    joined_table$dddh_f2_pct,
+    79.0
+  )
+  if ("dddh_f1_pct" %in% names(joined_table) && "ggdc_dddh_f1" %in% names(joined_table)) {
+    stage_b_summary$f1_dddh <- compute_agreement_metrics(
+      joined_table$ggdc_dddh_f1,
+      joined_table$dddh_f1_pct,
+      "dddh_f1_pct"
+    )
+  }
+  if ("dddh_f3_pct" %in% names(joined_table) && "ggdc_dddh_f3" %in% names(joined_table)) {
+    stage_b_summary$f3_dddh <- compute_agreement_metrics(
+      joined_table$ggdc_dddh_f3,
+      joined_table$dddh_f3_pct,
+      "dddh_f3_pct"
+    )
+  }
+  if (all(c("dddh_f2_ci_low", "dddh_f2_ci_high") %in% names(joined_table))) {
+    ci_valid_mask <- is.finite(joined_table$ggdc_dddh_f2) &
+      is.finite(joined_table$dddh_f2_ci_low) &
+      is.finite(joined_table$dddh_f2_ci_high)
+    if (sum(ci_valid_mask) > 0L) {
+      stage_b_summary$local_ci_covers_ggdc_point_rate <- mean(
+        joined_table$ggdc_dddh_f2[ci_valid_mask] >= joined_table$dddh_f2_ci_low[ci_valid_mask] &
+          joined_table$ggdc_dddh_f2[ci_valid_mask] <= joined_table$dddh_f2_ci_high[ci_valid_mask]
+      )
+    }
+  }
+}
+
+# Stage C: Optional skani prefilter recall sweep (0 FN for GGDC dDDH > 50%)
+stage_c_summary <- list(available = FALSE)
+merged_skani_table <- NULL
+if (!is.null(cli_options$`skani-tsv`) &&
+    file.exists(cli_options$`skani-tsv`) &&
+    "ggdc_dddh_f2" %in% names(joined_table)) {
+  skani_table <- fread(cli_options$`skani-tsv`)
+  skani_table[, .pair_key := build_canonical_pair_key(query_label, ref_label)]
+  merged_skani_table <- merge(
+    joined_table,
+    skani_table[, .(.pair_key, skani_ani)],
+    by = ".pair_key"
+  )
+} else if ("skani_ani" %in% names(joined_table) && "ggdc_dddh_f2" %in% names(joined_table)) {
+  merged_skani_table <- joined_table
+}
+if (!is.null(merged_skani_table) && nrow(merged_skani_table) > 0L) {
+  stage_c_summary$available <- TRUE
+  candidate_cutoffs <- c(70, 75, 78, 80, 82, 85, 88, 90)
+  positive_gt50_mask <- is.finite(merged_skani_table$ggdc_dddh_f2) &
+    merged_skani_table$ggdc_dddh_f2 > 50.0
+  stage_c_summary$cutoff_sweep <- lapply(candidate_cutoffs, function(ani_cutoff) {
+    retained_mask <- is.finite(merged_skani_table$skani_ani) &
+      merged_skani_table$skani_ani >= ani_cutoff
+    false_negative_count <- sum(positive_gt50_mask & !retained_mask)
+    list(
+      skani_ani_cutoff = ani_cutoff,
+      n_total = nrow(merged_skani_table),
+      n_ggdc_gt50 = sum(positive_gt50_mask),
+      false_negatives_gt50 = false_negative_count,
+      fraction_filtered_out = mean(!retained_mask)
+    )
+  })
+}
+
+validation_summary <- list(
+  n_pairs_matched = nrow(joined_table),
+  stage_a_distance_agreement = stage_a_summary,
+  stage_b_prediction_agreement = stage_b_summary,
+  stage_c_skani_prefilter = stage_c_summary
+)
+
+write_json(
+  validation_summary,
+  file.path(cli_options$`out-dir`, "validation_summary.json"),
+  auto_unbox = TRUE,
+  pretty = TRUE
+)
+
+# Diagnostic plots if ggdc_d4 is finite
+if (!is.null(stage_a_summary$d4) && stage_a_summary$d4$n >= 2L) {
+  plot_table <- joined_table[is.finite(ggdc_d4) & is.finite(d4)]
+  scatter_plot <- ggplot(plot_table, aes(x = ggdc_d4, y = d4)) +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey40") +
+    geom_point(alpha = 0.85, size = 2.2, color = "#1f5a8a") +
+    labs(
+      title = "Stage A: GBDP Formula 2 (d4) Distance Agreement",
+      subtitle = sprintf(
+        "r = %.5f | MAE = %.5f | RMSE = %.5f (n = %d)",
+        stage_a_summary$d4$pearson_r,
+        stage_a_summary$d4$mae,
+        stage_a_summary$d4$rmse,
+        stage_a_summary$d4$n
+      ),
+      x = "GGDC 3.0 d4",
+      y = "Local dddh-core d4"
+    ) +
+    theme_bw(base_size = 11)
+  ggsave(
+    file.path(cli_options$`out-dir`, "distance_agreement_d4.pdf"),
+    scatter_plot,
+    width = 6.2,
+    height = 5.0
+  )
+
+  plot_table[, ba_mean := 0.5 * (ggdc_d4 + d4)]
+  plot_table[, ba_diff := d4 - ggdc_d4]
+  bland_altman_plot <- ggplot(plot_table, aes(x = ba_mean, y = ba_diff)) +
+    geom_hline(yintercept = 0, color = "grey60") +
+    geom_hline(
+      yintercept = stage_a_summary$d4$bland_altman_bias,
+      color = "#1f5a8a",
+      linetype = "solid"
+    ) +
+    geom_hline(
+      yintercept = stage_a_summary$d4$bland_altman_loa_low,
+      color = "#b22222",
+      linetype = "dashed"
+    ) +
+    geom_hline(
+      yintercept = stage_a_summary$d4$bland_altman_loa_high,
+      color = "#b22222",
+      linetype = "dashed"
+    ) +
+    geom_point(alpha = 0.85, size = 2.2) +
+    labs(
+      title = "Bland-Altman: Local d4 minus GGDC 3.0 d4",
+      subtitle = sprintf(
+        "Bias = %.5f | 95%% LoA = [%.5f, %.5f]",
+        stage_a_summary$d4$bland_altman_bias,
+        stage_a_summary$d4$bland_altman_loa_low,
+        stage_a_summary$d4$bland_altman_loa_high
+      ),
+      x = "Mean d4",
+      y = "Local d4 - GGDC d4"
+    ) +
+    theme_bw(base_size = 11)
+  ggsave(
+    file.path(cli_options$`out-dir`, "bland_altman_d4.pdf"),
+    bland_altman_plot,
+    width = 6.2,
+    height = 4.8
+  )
+}
+
+report_lines <- c(
+  "# Benchmark Validation Report (`dDDH_tool`)",
+  "",
+  sprintf("- Matched pairs: **%d**", nrow(joined_table)),
+  "",
+  "## Stage A — Raw GBDP Distance Agreement (`d0`, `d4`, `d6`, `delta_gc`)",
+  "",
+  "| Metric | n | Pearson r | Spearman rho | MAE | RMSE | Bland-Altman Bias | 95% LoA |",
+  "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |"
+)
+
+for (metric_entry in stage_a_summary) {
+  if (!is.null(metric_entry) && !is.null(metric_entry$pearson_r)) {
+    report_lines <- c(report_lines, sprintf(
+      "| `%s` | %d | %.6f | %.6f | %.6f | %.6f | %.6f | [%.6f, %.6f] |",
+      metric_entry$metric,
+      metric_entry$n,
+      metric_entry$pearson_r,
+      metric_entry$spearman_rho,
+      metric_entry$mae,
+      metric_entry$rmse,
+      metric_entry$bland_altman_bias,
+      metric_entry$bland_altman_loa_low,
+      metric_entry$bland_altman_loa_high
+    ))
+  }
+}
+
+report_lines <- c(report_lines, "", "## Stage B — Calibrated dDDH% Prediction Agreement", "")
+if (stage_b_summary$available) {
+  report_lines <- c(
+    report_lines,
+    sprintf(
+      "- Formula 2 dDDH%% MAE: **%.3f%%**, RMSE: **%.3f%%**, Pearson r: **%.5f**",
+      stage_b_summary$f2_dddh$mae,
+      stage_b_summary$f2_dddh$rmse,
+      stage_b_summary$f2_dddh$pearson_r
+    ),
+    sprintf(
+      "- 70%% Species Boundary Concordance: **%.2f%%** (kappa = %.4f, non-grey [65-75%%] = %s)",
+      100 * stage_b_summary$species_70$concordance,
+      stage_b_summary$species_70$cohens_kappa,
+      if (!is.null(stage_b_summary$species_70$non_grey_concordance)) {
+        sprintf("%.2f%%", 100 * stage_b_summary$species_70$non_grey_concordance)
+      } else "N/A"
+    ),
+    sprintf(
+      "- 79%% Subspecies Boundary Concordance: **%.2f%%** (kappa = %.4f)",
+      100 * stage_b_summary$subspecies_79$concordance,
+      stage_b_summary$subspecies_79$cohens_kappa
+    )
+  )
+} else {
+  report_lines <- c(
+    report_lines,
+    "- *Not evaluated (no calibrated predictions supplied; Stage A evaluated independently).*"
+  )
+}
+
+writeLines(report_lines, file.path(cli_options$`out-dir`, "validation_report.md"))
+cat(sprintf(
+  "[validate_benchmark.R] Wrote validation artifacts to %s (n=%d pairs)\n",
+  cli_options$`out-dir`,
+  nrow(joined_table)
+))

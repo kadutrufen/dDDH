@@ -1,0 +1,23 @@
+name: dddh
+channels:
+  - bioconda
+  - conda-forge
+dependencies:
+  - blast=2.16.0
+  - mmseqs2
+  - mummer4=4.0.1
+  - nextflow>=24.4
+  - openjdk=21
+  - r-ape>=5.8
+  - r-arrow
+  - r-base>=4.4
+  - r-data.table
+  - r-dbi
+  - r-ggplot2
+  - r-jsonlite
+  - r-optparse
+  - r-rsqlite
+  - r-testthat
+  - skani=0.3.2
+  - sqlite>=3.45
+

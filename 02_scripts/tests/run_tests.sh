@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+STRICT_ENV=0
+for cli_arg in "$@"; do
+  case "${cli_arg}" in
+    --strict-env) STRICT_ENV=1 ;;
+    *)
+      echo "Unknown option: ${cli_arg} (supported: --strict-env)" >&2
+      exit 1
+      ;;
+  esac
+done
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+RUST_DIR="${REPO_ROOT}/02_scripts/core_rust"
+SYNTHETIC_DIR="${REPO_ROOT}/01_data/synthetic"
+OUTPUT_DIR="${REPO_ROOT}/04_results/smoke_test"
+
+if [[ "${STRICT_ENV}" -eq 1 ]]; then
+  echo "[1/8] Strict environment mode enabled (no external conda/mamba fallback paths)"
+  unset BLASTN_BIN MAKEBLASTDB_BIN SKANI_BIN || true
+  for required_command in dddh-core blastn makeblastdb skani Rscript sqlite3 nextflow java; do
+    if ! command -v "${required_command}" >/dev/null 2>&1; then
+      echo "FAIL (--strict-env): '${required_command}' not found on active PATH" >&2
+      exit 1
+    fi
+  done
+  DDDH_BIN="$(command -v dddh-core)"
+  if [[ -n "${CONDA_PREFIX:-}" ]]; then
+    for required_command in dddh-core blastn makeblastdb skani; do
+      resolved_binary="$(command -v "${required_command}")"
+      if [[ "${resolved_binary}" != "${CONDA_PREFIX}/bin/${required_command}" ]]; then
+        echo "FAIL (--strict-env): '${required_command}' resolved to '${resolved_binary}' instead of '${CONDA_PREFIX}/bin/${required_command}'" >&2
+        exit 1
+      fi
+    done
+  fi
+  echo "      CONDA_PREFIX: ${CONDA_PREFIX:-unset}"
+  echo "      dddh-core:    ${DDDH_BIN}"
+  echo "      blastn:       $(command -v blastn)"
+  echo "      skani:        $(command -v skani)"
+  echo "      nextflow:     $(command -v nextflow)"
+else
+  if ! command -v cargo >/dev/null 2>&1 && [[ -x "${HOME}/.cargo/bin/cargo" ]]; then
+    export PATH="${HOME}/.cargo/bin:${PATH}"
+  fi
+  resolve_binary_path() {
+    local tool_name="$1"
+    local discovered_path=""
+    if command -v "${tool_name}" >/dev/null 2>&1; then
+      command -v "${tool_name}"
+      return 0
+    fi
+    for env_root in "${HOME}/miniforge3/envs" "${HOME}/.local/share/mamba/envs" "${HOME}/mambaforge/envs" "${HOME}/miniconda3/envs"; do
+      if [[ -d "${env_root}" ]]; then
+        discovered_path="$(find "${env_root}" -maxdepth 3 -type f -name "${tool_name}" 2>/dev/null | head -n 1 || true)"
+        if [[ -n "${discovered_path}" && -x "${discovered_path}" ]]; then
+          echo "${discovered_path}"
+          return 0
+        fi
+      fi
+    done
+    return 1
+  }
+  export BLASTN_BIN="${BLASTN_BIN:-$(resolve_binary_path blastn)}"
+  export MAKEBLASTDB_BIN="${MAKEBLASTDB_BIN:-$(resolve_binary_path makeblastdb)}"
+  export SKANI_BIN="${SKANI_BIN:-$(resolve_binary_path skani)}"
+  DDDH_BIN="${RUST_DIR}/target/release/dddh-core"
+  echo "[1/8] Resolved binaries:"
+  echo "      blastn:      ${BLASTN_BIN}"
+  echo "      makeblastdb: ${MAKEBLASTDB_BIN}"
+  echo "      skani:       ${SKANI_BIN}"
+fi
+
+echo "[2/8] Running Rust unit tests..."
+if command -v cargo >/dev/null 2>&1 || [[ -x "${HOME}/.cargo/bin/cargo" ]]; then
+  CARGO_BIN="$(command -v cargo 2>/dev/null || echo "${HOME}/.cargo/bin/cargo")"
+  (cd "${RUST_DIR}" && "${CARGO_BIN}" test --release)
+  if [[ "${STRICT_ENV}" -eq 0 ]]; then
+    (cd "${RUST_DIR}" && "${CARGO_BIN}" build --release)
+  fi
+else
+  echo "      Skipping cargo test (cargo unavailable in runtime-only environment); testing ${DDDH_BIN}"
+fi
+
+echo "[3/8] Generating deterministic synthetic test genomes..."
+rm -f "${SYNTHETIC_DIR}"/syn_*.fna
+Rscript "${REPO_ROOT}/02_scripts/tests/generate_synthetic.R" --out-dir "${SYNTHETIC_DIR}"
+
+rm -rf "${OUTPUT_DIR}"
+mkdir -p "${OUTPUT_DIR}"
+
+FASTA_REFERENCE="${SYNTHETIC_DIR}/synthetic_reference_genome.fna"
+FASTA_REORDERED="${SYNTHETIC_DIR}/synthetic_reference_reordered.fna"
+FASTA_REPEATS="${SYNTHETIC_DIR}/synthetic_95pct_extra_repeats.fna"
+FASTA_DIVERGED="${SYNTHETIC_DIR}/synthetic_72pct_partial_gc_shift.fna"
+
+echo "[4/8] Running Milestone 1 pairwise invariants (--no-cache fresh alignments)..."
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REFERENCE}" --no-cache \
+  --out "${OUTPUT_DIR}/pair_reference_self.tsv" \
+  --manifest "${OUTPUT_DIR}/manifest_reference_self.json"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REORDERED}" --no-cache \
+  --out "${OUTPUT_DIR}/pair_reference_vs_reordered.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REPEATS}" --no-cache \
+  --out "${OUTPUT_DIR}/pair_reference_vs_repeats.tsv" \
+  --manifest "${OUTPUT_DIR}/manifest_reference_vs_repeats.json"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REPEATS}" \
+  --trim-mode btop_query_only --no-cache \
+  --out "${OUTPUT_DIR}/pair_reference_vs_repeats_query_only.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REPEATS}" --fasta-b "${FASTA_REFERENCE}" --no-cache \
+  --out "${OUTPUT_DIR}/pair_repeats_vs_reference.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_DIVERGED}" --no-cache \
+  --out "${OUTPUT_DIR}/pair_reference_vs_diverged.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_DIVERGED}" --fasta-b "${FASTA_REFERENCE}" --no-cache \
+  --out "${OUTPUT_DIR}/pair_diverged_vs_reference.tsv"
+
+echo "[5/8] Testing persistent cache hit, QC protein rejection, skani ANI & prefilter, and multi-pair modes..."
+CACHE_ROOT="${OUTPUT_DIR}/cache"
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REPEATS}" --cache-dir "${CACHE_ROOT}" \
+  --out "${OUTPUT_DIR}/pair_reference_vs_repeats_cache_miss.tsv"
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REPEATS}" --cache-dir "${CACHE_ROOT}" \
+  --out "${OUTPUT_DIR}/pair_reference_vs_repeats_cache_hit.tsv"
+
+printf ">invalid_protein\nMKTAYIAKQRQISFVKSHFSRQ\n" > "${OUTPUT_DIR}/invalid_protein.faa"
+if "${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${OUTPUT_DIR}/invalid_protein.faa" --no-cache \
+  --out "${OUTPUT_DIR}/should_fail.tsv" >/dev/null 2>&1; then
+  echo "FAIL: Protein FASTA should have been rejected by QC!" >&2
+  exit 1
+fi
+rm -f "${OUTPUT_DIR}/invalid_protein.faa" "${OUTPUT_DIR}/should_fail.tsv"
+
+printf "%s\n%s\n%s\n" "${FASTA_REORDERED}" "${FASTA_REPEATS}" "${FASTA_DIVERGED}" > "${OUTPUT_DIR}/targets_list.txt"
+"${DDDH_BIN}" query --query "${FASTA_REFERENCE}" --targets "${OUTPUT_DIR}/targets_list.txt" \
+  --cache-dir "${CACHE_ROOT}" --jobs 3 --threads-per-blast 1 \
+  --out "${OUTPUT_DIR}/query_mode.tsv" --manifest "${OUTPUT_DIR}/manifest_query.json"
+
+"${DDDH_BIN}" all-vs-all --inputs "${SYNTHETIC_DIR}" --include-self \
+  --cache-dir "${CACHE_ROOT}" --jobs 4 --threads-per-blast 1 \
+  --out "${OUTPUT_DIR}/all_vs_all.tsv" \
+  --matrix-out "${OUTPUT_DIR}/all_vs_all_d4_matrix.tsv" \
+  --manifest "${OUTPUT_DIR}/manifest_all_vs_all.json"
+
+"${DDDH_BIN}" all-vs-all --inputs "${SYNTHETIC_DIR}" --include-self --ani --no-cache \
+  --jobs 4 --threads-per-blast 1 \
+  --out "${OUTPUT_DIR}/all_vs_all_with_ani.tsv" \
+  --manifest "${OUTPUT_DIR}/manifest_with_ani.json"
+
+"${DDDH_BIN}" all-vs-all --inputs "${SYNTHETIC_DIR}" --include-self --prefilter-ani 80.0 --no-cache \
+  --jobs 4 --threads-per-blast 1 \
+  --out "${OUTPUT_DIR}/all_vs_all_prefiltered.tsv" \
+  --manifest "${OUTPUT_DIR}/manifest_prefiltered.json"
+
+printf "fasta_a\tfasta_b\n%s\t%s\n%s\t%s\n%s\t%s\n" \
+  "${FASTA_REFERENCE}" "${FASTA_REPEATS}" \
+  "${FASTA_REFERENCE}" "${FASTA_DIVERGED}" \
+  "${FASTA_REPEATS}" "${FASTA_DIVERGED}" > "${OUTPUT_DIR}/batch_manifest.tsv"
+"${DDDH_BIN}" batch --manifest-in "${OUTPUT_DIR}/batch_manifest.tsv" \
+  --cache-dir "${CACHE_ROOT}" --jobs 3 --threads-per-blast 1 \
+  --out "${OUTPUT_DIR}/batch_mode.tsv" --manifest "${OUTPUT_DIR}/manifest_batch.json"
+
+echo "[6/8] Verifying mathematical assertions, skani integration, & SHA-256 provenance via R..."
+EXPECTED_REFERENCE_SHA256="$(sha256sum "${FASTA_REFERENCE}" | awk '{print $1}')"
+Rscript - "${OUTPUT_DIR}" "${EXPECTED_REFERENCE_SHA256}" <<'RSCRIPT'
+suppressPackageStartupMessages({
+  library(data.table)
+  library(jsonlite)
+})
+cli_args <- commandArgs(trailingOnly = TRUE)
+output_dir <- cli_args[1]
+expected_sha256 <- cli_args[2]
+
+reference_self <- fread(file.path(output_dir, "pair_reference_self.tsv"))
+reference_reordered <- fread(file.path(output_dir, "pair_reference_vs_reordered.tsv"))
+reference_repeats <- fread(file.path(output_dir, "pair_reference_vs_repeats.tsv"))
+reference_repeats_query_only <- fread(file.path(output_dir, "pair_reference_vs_repeats_query_only.tsv"))
+repeats_reference <- fread(file.path(output_dir, "pair_repeats_vs_reference.tsv"))
+reference_diverged <- fread(file.path(output_dir, "pair_reference_vs_diverged.tsv"))
+diverged_reference <- fread(file.path(output_dir, "pair_diverged_vs_reference.tsv"))
+cache_miss_row <- fread(file.path(output_dir, "pair_reference_vs_repeats_cache_miss.tsv"))
+cache_hit_row  <- fread(file.path(output_dir, "pair_reference_vs_repeats_cache_hit.tsv"))
+manifest_self <- fromJSON(file.path(output_dir, "manifest_reference_self.json"))
+ani_table <- fread(file.path(output_dir, "all_vs_all_with_ani.tsv"))
+prefiltered_table <- fread(file.path(output_dir, "all_vs_all_prefiltered.tsv"))
+
+# 1. File SHA256 matches system sha256sum
+stopifnot(manifest_self$genomes$file_sha256[1] == expected_sha256)
+
+# 2. Self-comparison
+stopifnot(reference_self$hsp_count_raw > 2)
+stopifnot(
+  reference_self$d0 == 0.0,
+  reference_self$d4 == 0.0,
+  reference_self$d6 == 0.0,
+  reference_self$delta_gc == 0.0
+)
+stopifnot(abs(reference_self$cov_query - 1.0) < 1e-9, abs(reference_self$cov_ref - 1.0) < 1e-9)
+
+# 3. Contig reorder & formatting invariance
+stopifnot(reference_reordered$hash_query == reference_reordered$hash_ref)
+stopifnot(reference_reordered$d0 == 0.0, reference_reordered$d4 == 0.0, reference_reordered$d6 == 0.0)
+
+# 4. Exact symmetry
+stopifnot(reference_repeats$pair_id == repeats_reference$pair_id)
+stopifnot(
+  reference_repeats$d0 == repeats_reference$d0,
+  reference_repeats$d4 == repeats_reference$d4,
+  reference_repeats$d6 == repeats_reference$d6,
+  reference_repeats$delta_gc == repeats_reference$delta_gc
+)
+stopifnot(
+  abs(reference_repeats$cov_query - repeats_reference$cov_ref) < 1e-9,
+  abs(reference_repeats$cov_ref - repeats_reference$cov_query) < 1e-9
+)
+stopifnot(reference_diverged$pair_id == diverged_reference$pair_id)
+stopifnot(
+  reference_diverged$d0 == diverged_reference$d0,
+  reference_diverged$d4 == diverged_reference$d4,
+  reference_diverged$d6 == diverged_reference$d6,
+  reference_diverged$delta_gc == diverged_reference$delta_gc
+)
+
+# 5. Dual vs Query-only repeat exclusion check
+stopifnot(reference_repeats$cov_query <= 1.0, reference_repeats$cov_ref <= (24000.0 / 26500.0) + 0.005)
+stopifnot(
+  reference_repeats$d4 >= 0.040 && reference_repeats$d4 <= 0.060,
+  reference_repeats$d0 > 0.03 && reference_repeats$d6 > reference_repeats$d4
+)
+stopifnot(reference_repeats_query_only$hsp_len_sum > reference_repeats$hsp_len_sum)
+
+# 6. Diverged ~72% identity + shifted GC + unshared accessory
+stopifnot(
+  reference_diverged$d4 >= 0.24 && reference_diverged$d4 <= 0.34,
+  reference_diverged$d0 >= 0.20 && reference_diverged$d0 <= 0.35,
+  reference_diverged$delta_gc > 1.0
+)
+
+# 7. Cache hit behavior
+stopifnot(!isTRUE(cache_miss_row$cache_hit), isTRUE(cache_hit_row$cache_hit), cache_miss_row$d4 == cache_hit_row$d4)
+
+# 8. Task 2: skani --ani non-skipping companion columns
+stopifnot(all(c("status", "skani_ani", "skani_af_query", "skani_af_ref") %in% names(ani_table)))
+stopifnot(all(ani_table$status == "OK"), all(is.finite(ani_table$d4)))
+repeats_ani_row <- ani_table[
+  (query_label == "synthetic_reference_genome" & ref_label == "synthetic_95pct_extra_repeats") |
+    (query_label == "synthetic_95pct_extra_repeats" & ref_label == "synthetic_reference_genome")
+]
+stopifnot(nrow(repeats_ani_row) == 1L)
+stopifnot(repeats_ani_row$skani_ani >= 94.0 && repeats_ani_row$skani_ani <= 96.0)
+
+# 9. Task 2: skani --prefilter-ani 80.0 skips distant diverged pairs with NA (not silent zeroes)
+is_distant_diverged_pair <- (
+  (prefiltered_table$query_label == "synthetic_72pct_partial_gc_shift") !=
+    (prefiltered_table$ref_label == "synthetic_72pct_partial_gc_shift")
+)
+stopifnot(sum(is_distant_diverged_pair) == 3L)
+stopifnot(all(prefiltered_table$status[is_distant_diverged_pair] == "PREFILTERED_BELOW_ANI_CUTOFF"))
+stopifnot(all(
+  is.na(prefiltered_table$d0[is_distant_diverged_pair]) &
+    is.na(prefiltered_table$d4[is_distant_diverged_pair]) &
+    is.na(prefiltered_table$d6[is_distant_diverged_pair])
+))
+stopifnot(
+  all(prefiltered_table$status[!is_distant_diverged_pair] == "OK"),
+  all(is.finite(prefiltered_table$d4[!is_distant_diverged_pair]))
+)
+
+cat("ALL ASSERTIONS PASSED:\n")
+cat(sprintf(
+  "  [Ref vs Self]       d0=%.6f d4=%.6f d6=%.6f raw_hsps=%d trimmed_hsps=%d cov=%.4f\n",
+  reference_self$d0, reference_self$d4, reference_self$d6,
+  reference_self$hsp_count_raw, reference_self$hsp_count_trimmed, reference_self$cov_query
+))
+cat(sprintf(
+  "  [Ref vs Reordered]  hash_eq=%s d4=%.6f\n",
+  reference_reordered$hash_query == reference_reordered$hash_ref, reference_reordered$d4
+))
+cat(sprintf(
+  "  [Ref vs 95%% Rep]    d0=%.6f d4=%.6f d6=%.6f cov_rep=%.4f | h_dual=%.0f h_qonly=%.0f | skani_ani=%.2f\n",
+  reference_repeats$d0, reference_repeats$d4, reference_repeats$d6,
+  reference_repeats$cov_ref, reference_repeats$hsp_len_sum,
+  reference_repeats_query_only$hsp_len_sum, repeats_ani_row$skani_ani
+))
+cat(sprintf(
+  "  [Ref vs 72%% Div]    d0=%.6f d4=%.6f d6=%.6f delta_gc=%.4f | prefilter_status=%s\n",
+  reference_diverged$d0, reference_diverged$d4, reference_diverged$d6,
+  reference_diverged$delta_gc, prefiltered_table[is_distant_diverged_pair]$status[1]
+))
+RSCRIPT
+
+echo "[7/8] Exercising R downstream pipeline (SQLite/Parquet, GLM stub + mock benchmark + Stage C skani, FastME tree)..."
+Rscript "${REPO_ROOT}/02_scripts/R/cache_store.R" \
+  --tsv "${OUTPUT_DIR}/all_vs_all_with_ani.tsv" \
+  --manifest "${OUTPUT_DIR}/manifest_with_ani.json" \
+  --sqlite "${OUTPUT_DIR}/pair_cache.sqlite" \
+  --parquet-out "${OUTPUT_DIR}/all_vs_all.parquet"
+
+Rscript "${REPO_ROOT}/02_scripts/R/calibrate_dddh.R" \
+  --mode stub-check \
+  --local-tsv "${OUTPUT_DIR}/all_vs_all_with_ani.tsv" \
+  --out-tsv "${OUTPUT_DIR}/all_vs_all_stub_calibrated.tsv"
+
+Rscript - "${OUTPUT_DIR}" <<'RSCRIPT'
+library(data.table)
+output_dir <- commandArgs(trailingOnly = TRUE)[1]
+input_pairs <- fread(file.path(output_dir, "all_vs_all_with_ani.tsv"))
+mock_benchmark <- input_pairs[, .(
+  pair_label = paste0(query_label, "_vs_", ref_label),
+  query_fasta = query_label,
+  ref_fasta = ref_label,
+  ggdc_d0 = d0,
+  ggdc_dddh_f1 = round(100 * plogis(3.8 - 18.0 * d0), 2),
+  ggdc_ci_low_f1 = pmax(0, round(100 * plogis(3.8 - 18.0 * d0) - 2.5, 2)),
+  ggdc_ci_high_f1 = pmin(100, round(100 * plogis(3.8 - 18.0 * d0) + 2.5, 2)),
+  ggdc_d4 = d4,
+  ggdc_dddh_f2 = round(100 * plogis(3.5 - 16.5 * d4), 2),
+  ggdc_ci_low_f2 = pmax(0, round(100 * plogis(3.5 - 16.5 * d4) - 2.5, 2)),
+  ggdc_ci_high_f2 = pmin(100, round(100 * plogis(3.5 - 16.5 * d4) + 2.5, 2)),
+  ggdc_d6 = d6,
+  ggdc_dddh_f3 = round(100 * plogis(3.6 - 17.0 * d6), 2),
+  ggdc_ci_low_f3 = pmax(0, round(100 * plogis(3.6 - 17.0 * d6) - 2.5, 2)),
+  ggdc_ci_high_f3 = pmin(100, round(100 * plogis(3.6 - 17.0 * d6) + 2.5, 2)),
+  ggdc_delta_gc = delta_gc
+)]
+fwrite(mock_benchmark, file.path(output_dir, "mock_ggdc_benchmark.tsv"), sep = "\t")
+RSCRIPT
+
+Rscript "${REPO_ROOT}/02_scripts/R/calibrate_dddh.R" \
+  --mode fit \
+  --local-tsv "${OUTPUT_DIR}/all_vs_all_with_ani.tsv" \
+  --benchmark-tsv "${OUTPUT_DIR}/mock_ggdc_benchmark.tsv" \
+  --model-rds "${OUTPUT_DIR}/mock_glm_model.rds" \
+  --out-json "${OUTPUT_DIR}/mock_glm_fit.json" \
+  --boot-reps 50
+
+Rscript "${REPO_ROOT}/02_scripts/R/calibrate_dddh.R" \
+  --mode predict \
+  --local-tsv "${OUTPUT_DIR}/all_vs_all_with_ani.tsv" \
+  --model-rds "${OUTPUT_DIR}/mock_glm_model.rds" \
+  --out-tsv "${OUTPUT_DIR}/all_vs_all_mock_calibrated.tsv"
+
+Rscript "${REPO_ROOT}/02_scripts/R/validate_benchmark.R" \
+  --local-tsv "${OUTPUT_DIR}/all_vs_all_mock_calibrated.tsv" \
+  --benchmark-tsv "${OUTPUT_DIR}/mock_ggdc_benchmark.tsv" \
+  --out-dir "${OUTPUT_DIR}/mock_validation"
+
+Rscript "${REPO_ROOT}/02_scripts/R/cluster_and_tree.R" \
+  --tsv "${OUTPUT_DIR}/all_vs_all_with_ani.tsv" \
+  --metric d4 \
+  --d4-cutoff 0.06 \
+  --matrix-out "${OUTPUT_DIR}/r_distance_d4_matrix.tsv" \
+  --tree-out "${OUTPUT_DIR}/fastme_tree.nwk" \
+  --clusters-out "${OUTPUT_DIR}/d4_clusters.tsv"
+
+echo "[8/8] Verifying SQLite cache & Stage C skani validation summary..."
+Rscript - "${OUTPUT_DIR}" <<'RSCRIPT'
+library(DBI)
+library(RSQLite)
+library(jsonlite)
+output_dir <- commandArgs(trailingOnly = TRUE)[1]
+sqlite_connection <- dbConnect(SQLite(), file.path(output_dir, "pair_cache.sqlite"))
+on.exit(dbDisconnect(sqlite_connection), add = TRUE)
+pair_count <- dbGetQuery(sqlite_connection, "SELECT COUNT(*) AS row_count FROM pair_distances")$row_count[1]
+skani_count <- dbGetQuery(
+  sqlite_connection,
+  "SELECT COUNT(*) AS row_count FROM pair_distances WHERE skani_ani IS NOT NULL"
+)$row_count[1]
+stopifnot(pair_count == 6L, skani_count >= 3L)
+validation_summary <- fromJSON(file.path(output_dir, "mock_validation", "validation_summary.json"))
+stopifnot(isTRUE(validation_summary$stage_c_skani_prefilter$available))
+cat(sprintf(
+  "      SQLite rows=%d (with skani_ani=%d) | Stage C skani sweep verified\n",
+  pair_count, skani_count
+))
+RSCRIPT
+
+echo "=== SMOKE TEST SUITE SUCCEEDED ==="

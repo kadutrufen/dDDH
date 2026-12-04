@@ -1,0 +1,172 @@
+# Technical Specification — Local GBDP ($d_4$)-Based dDDH Estimator
+
+## 1. Scientific Positioning & Scope
+
+This software is a **transparent, local GBDP Formula 2 ($d_4$)-based digital DNA-DNA hybridization (dDDH) estimator** designed for reproducible high-throughput pairwise, query-vs-database, all-vs-all, and batch phylogenomic comparisons.
+
+- **Honest Framing:** We do **not** claim byte-for-byte numerical equivalence with the GGDC 3.0 or TYGS web servers without empirical benchmark proof across a reference panel.
+- **True GBDP vs. Window-Slicing (ANIb) Pitfall:** This tool **never** fragments genomes into 1,000 bp or 1,020 bp sliding windows (which produces ANIb, not GBDP). It performs reciprocal local alignments over whole contigs/genomes and resolves paralogous/repetitive High-Scoring Segment Pair (HSP) overlaps via GBDP **greedy-with-trimming**.
+- **Two-Stage Validation Separation:**
+  1. **Distance Agreement (Stage A):** Reproducing raw GBDP distances ($d_0$, $d_4$, $d_6$) and $\Delta\text{G+C}$ relative to GGDC 3.0.
+  2. **Prediction Agreement (Stage B):** Statistical calibration from $d_0/d_4/d_6$ to dDDH% and 95% confidence intervals (CIs), plus 70% species and 79% subspecies boundary concordance.
+
+---
+
+## 2. Canonical Genome Normalization & Unordered Pair Primitive
+
+### 2.1 FASTA Validation & QC
+- Input files may be plain-text FASTA (`.fa`, `.fna`, `.fasta`) or gzipped (`.gz`, streamed via `gzip -dc`).
+- Validation fails fast (with contig header and 1-based line number) on:
+  - empty files or zero contigs,
+  - sequence lines occurring before any `>` header,
+  - zero-length contigs,
+  - invalid non-IUPAC nucleotide characters outside `ACGTRYKMSWBDHVN` (case-insensitive; rejects protein FASTAs or corrupt files).
+- For each genome $X$:
+  - `file_sha256`: SHA-256 of raw uncompressed input byte stream (provenance).
+  - $\lambda_X = \text{total\_len}$: total count of valid IUPAC nucleotide bases across all contigs.
+  - $\text{GC}_X = 100 \cdot \frac{G_X + C_X}{A_X + C_X + G_X + T_X}$ computed strictly over unambiguous `A,C,G,T` bases (excluding `N` and IUPAC ambiguity codes from both numerator and denominator).
+  - Contig N50, longest contig length, contig count, unambiguous `acgt_len`, ambiguous `ambig_len`.
+
+### 2.2 Canonical Genome Digest (`genome_sha256`) & Unordered Pair Primitive
+To ensure biological identity is invariant to FASTA line-wrapping (e.g., 60 vs. 80 columns), contig header renaming, and contig ordering, while changing if even one base changes:
+1. Uppercase each contig sequence (whitespace stripped) and compute `contig_sha256 = SHA256(seq_bytes)`.
+2. Sort all contigs lexicographically by `(contig_sha256, original_index)` and assign deterministic canonical IDs `c000001`, `c000002`, ... when staging BLAST databases.
+3. Compute:
+   $$\text{hash}_X = \text{genome\_sha256}(X) = \text{SHA256}\Big(\big\|_{i=1}^{K_X} \text{sprintf}(\text{"\%d:\%s\textbackslash n"}, \text{len}_i, \text{contig\_sha256}_i)\Big)$$
+4. Compute the **unordered canonical pair ID** shared by all four modes (`pair`, `query`, `all-vs-all`, `batch`):
+   $$\text{pair\_id}(A, B) = \text{SHA256}\big(\min(\text{hash}_A, \text{hash}_B) \,\|\, \max(\text{hash}_A, \text{hash}_B)\big)$$
+   where concatenation uses lowercase 64-char hex digests.
+5. **Symmetric Execution Order:** Before staging or running directional alignments, order the genome pair canonically so $G_1$ has $\min(\text{hash}_A, \text{hash}_B)$ and $G_2$ has $\max(\text{hash}_A, \text{hash}_B)$, then execute $G_1 \to G_2$ and $G_2 \to G_1$. This guarantees **exact IEEE-754 bit-for-bit symmetry** $d_k(A,B) == d_k(B,A)$ regardless of caller argument order. (Reported per-genome coverage columns map back to the caller's `(query, ref)` orientation.)
+
+---
+
+## 3. Exact Mathematical Definitions (GBDP Distance Formulas)
+
+Following Auch et al. (2010a, *Stand Genomic Sci* 2:117–134) and Meier-Kolthoff et al. (2013, *BMC Bioinformatics* 14:60):
+
+Let $G_1$ and $G_2$ have total valid nucleotide lengths $\lambda_1$ and $\lambda_2$. Let reciprocal directional `blastn` + greedy-with-trimming yield:
+- Direction $G_1 \to G_2$: trimmed HSP length sum $H_{12}$ and trimmed identical match sum $I_{12}$.
+- Direction $G_2 \to G_1$: trimmed HSP length sum $H_{21}$ and trimmed identical match sum $I_{21}$.
+
+The three linear GBDP distance formulas are:
+
+1. **Formula 1 ($d_0$, genome-length-normalized HSP coverage distance):**
+   $$d_0 = 1 - \frac{H_{12} + H_{21}}{\lambda_1 + \lambda_2}$$
+   Sensitive to genome assembly completeness / shared gene content.
+
+2. **Formula 2 ($d_4$, primary GGDC/TYGS formula — sequence-identity distance within HSPs):**
+   $$d_4 = \begin{cases} 1 - \dfrac{I_{12} + I_{21}}{H_{12} + H_{21}} & \text{if } H_{12} + H_{21} > 0 \\ 1.0 & \text{if } H_{12} + H_{21} = 0 \end{cases}$$
+   Independent of $\lambda_1, \lambda_2$, making $d_4$ robust to incomplete draft genomes.
+
+3. **Formula 3 ($d_6$, genome-length-normalized identical bases distance):**
+   $$d_6 = 1 - \frac{I_{12} + I_{21}}{\lambda_1 + \lambda_2}$$
+   Combines sequence identity and shared genome content.
+
+4. **$\Delta\text{G+C}$ content:**
+   $$\Delta\text{G+C} = |\text{GC}_1 - \text{GC}_2|$$
+   Used in GGDC/TYGS reporting as an auxiliary species-consistency check (e.g., flag $>1\%$ difference).
+
+### 3.1 Boundedness Proof ($0 \le d_0, d_4, d_6 \le 1$)
+In a directional run $X \to Y$, let accepted trimmed segments $s \in \mathcal{S}_{XY}$ satisfy **dual-interval disjointness** on both query $X$ (`q_span_s`) and subject $Y$ (`s_span_s`):
+$$\sum_{s \in \mathcal{S}_{XY}} q\_\text{span}_s \le \lambda_X, \qquad \sum_{s \in \mathcal{S}_{XY}} s\_\text{span}_s \le \lambda_Y.$$
+Defining segment length via symmetric mean span:
+$$H_s = \frac{q\_\text{span}_s + s\_\text{span}_s}{2} \quad \implies \quad H_{12} = \sum_{s \in \mathcal{S}_{12}} H_s \le \frac{\lambda_1 + \lambda_2}{2}, \quad H_{21} \le \frac{\lambda_1 + \lambda_2}{2},$$
+therefore $H_{12} + H_{21} \le \lambda_1 + \lambda_2$, guaranteeing $0 \le d_0 \le 1$. Since $0 \le I_s \le \min(q\_\text{span}_s, s\_\text{span}_s) \le H_s$, we simultaneously obtain $0 \le I_{12} + I_{21} \le H_{12} + H_{21} \le \lambda_1 + \lambda_2$, guaranteeing $0 \le d_4 \le 1$ and $0 \le d_6 \le 1$.
+
+> **Note (`TODO_VERIFY_FROM_LITERATURE`):** Verify whether GGDC 3.0 computes HSP length $H_s$ using `mean_span` ($0.5(q\_\text{span}+s\_\text{span})$), `query_span`, or alignment columns `aln_len` (Auch et al. 2010a, *Stand Genomic Sci* 2:117–134; Meier-Kolthoff et al. 2013, *BMC Bioinformatics* 14:60). All three are exposed via `--hsp-len-metric` for direct benchmark comparison.
+
+---
+
+## 4. Greedy-with-Trimming HSP Overlap Resolution
+
+Raw local alignments contain overlapping HSPs caused by paralogous genes, multi-copy rRNA/IS repeats, and tandem duplications. Naive summation double-counts overlaps and can even push $H_{12} > \lambda_1$.
+
+### 4.1 Priority Ordering (Per Directional Run)
+Sort HSPs deterministically before sequential acceptance:
+1. `bitscore` DESC (primary — avoids `evalue == 0.0` float underflow ties on HSPs > ~100–200 bp)
+2. `evalue` ASC
+3. `nident` DESC
+4. `aln_len` DESC
+5. Coordinate tie-breaker: `(qseqid, q_lo, sseqid, s_lo, s_rev)` ASC
+
+> **`TODO_VERIFY_FROM_LITERATURE`:** Confirm exact GGDC tie-break order (`evalue` vs `bitscore` first; Auch et al. 2010a Methods; Meier-Kolthoff et al. 2013 Methods).
+
+### 4.2 Dual-Interval Disjointness & Trimming Modes
+GBDP literature (Henz et al. 2005; Auch et al. 2010a, *Stand Genomic Sci* 2:117–134; Meier-Kolthoff et al. 2013, *BMC Bioinformatics* 14:60) defines three HSP conflict-resolution families (`greedy`, `greedy-with-trimming`, and `coverage`). When overlaps occur on **either** query or subject coordinates (e.g., paralogous genes or multi-copy repeats), `greedy-with-trimming` trims overlapping sub-segments rather than discarding entire hits.
+
+To allow exact empirical comparison against GGDC 3.0 in Milestone 2, five `TrimMode` implementations are decoupled behind the resolver interface:
+1. **`btop_exact` (default — dual query + subject exclusion using BLAST `btop`):**
+   Parses BLAST traceback operations (`btop` tokens: integer exact-match runs and `XY` mismatch/gap pairs) in alignment-column order alongside 1-based `(qpos, spos)` cursors. Columns whose `qpos` or `spos` (when non-gap) already lie inside `claimed_query` or `claimed_subject` are masked; maximal contiguous unclaimed runs (with terminal gap-only columns stripped) become trimmed segments with exact `nident`, `q_span`, `s_span`, and `aln_len`—zero proportional approximation error.
+2. **`btop_query_only` (query-only exclusion using BLAST `btop`):**
+   Enforces non-overlap strictly on `claimed_query` within each directional run (`X -> Y`), leaving subject-side repeat balancing to the reciprocal (`Y -> X`) pass. Exposed explicitly for Milestone 2 empirical testing against GGDC 3.0.
+3. **`interval_proportional` (dual query + subject classical tabular fallback):**
+   Subtracts `claimed_query` from `[q_lo, q_hi]` (handling splitting when a claimed interval lies strictly inside `[q_lo, q_hi]`), maps each surviving query sub-interval linearly to subject coordinates—explicitly inverting offset direction when `sstart > send` (minus strand)—then subtracts `claimed_subject` and maps back to query coordinates, scaling `nident` proportionally by surviving span ratio.
+4. **`interval_query_only` (query-only classical tabular mode):**
+   Subtracts `claimed_query` only, scaling `nident` proportionally.
+5. **`greedy_drop` (ablation baseline):**
+   Drops any HSP overlapping `claimed_query` or `claimed_subject` instead of trimming, for benchmarking against `greedy-with-trimming` (Meier-Kolthoff et al. 2013).
+
+Claimed intervals from all surviving segments above `min_hsp_len` (default `1` bp) are inserted into `claimed_query` (and `claimed_subject` in dual modes).
+
+---
+
+## 5. Pinned BLAST+ Parameter Verification Checklist (Literature Audit Status)
+
+Below is the audited mapping between published GBDP/GGDC SOP settings and `BLAST+`, separating **verified literature values** from **unpublished server-internal settings** (`TODO_VERIFY_EMPIRICALLY_ON_GGDC3`) to be swept on the 50-pair GGDC 3.0 panel in Milestone 2:
+
+| Parameter / Flag | Current Prototype Default | Literature Verification Status | Reference & Provenance Notes |
+| :--- | :--- | :--- | :--- |
+| `-task` | `blastn` (NOT `megablast`) | **Verified (Literature)** | Auch et al. (2010b, *Stand Genomic Sci* 2:142–148, Table 1): legacy `blastall -p blastn` corresponds to `blastn -task blastn`. |
+| `-evalue` | `10` | **Verified in SOP; variants tested** | Auch et al. (2010b) Table 1 uses `-e 10` (`-evalue 10`); Meier-Kolthoff et al. (2013, *BMC Bioinformatics* 14:60) also benchmarked no filtering and `1e-1` to `1e-8`. |
+| `-max_target_seqs` | `100000` | **Verified (Literature)** | Auch et al. (2010b) Table 1 sets `-b 100000` (overriding default truncation for multi-contig genomes). |
+| `-num_threads` | `1` per BLAST job | **Verified (Literature + Engineering)** | Auch et al. (2010b) Table 1 (`-a 1`); prevents CPU oversubscription across concurrent workers. |
+| `-strand` | `both` (`blastn` default) | **Verified (Literature)** | Auch et al. (2010b) Table 1 (`-S 3`, both strands). |
+| `-word_size` | `11` (`blastn` default; configurable) | **Partially Verified / `TODO_VERIFY_EMPIRICALLY_ON_GGDC3`** | Meier-Kolthoff et al. (2013) showed `word_size = 38` was optimal for $d_4$ (`46` for $d_6$) vs default `11`, while GGDC 3.0 (Meier-Kolthoff et al. 2022, *Nucl Acids Res* 50:W210–W215) does not publish its exact server `-word_size` flag. |
+| `-dust` / `-soft_masking` | `no` / `false` (configurable) | **Partially Verified / `TODO_VERIFY_EMPIRICALLY_ON_GGDC3`** | Auch et al. (2010b) Table 1 used `-F 'm D'` (soft DUST masking during seed lookup: `BLAST+` `-dust "20 64 1" -soft_masking true`), whereas unmasked `-F F` (`-dust no -soft_masking false`) is also common. Test both on GGDC 3.0 panel. |
+| `-reward` / `-penalty` / `-gapopen` / `-gapextend` / `-xdrop_gap_final` | `blastn` defaults (`2/-3/5/2/100`) | `TODO_VERIFY_EMPIRICALLY_ON_GGDC3` | Not explicitly printed for GGDC 2.1/3.0 (`BLAST+`); `blastall` used `1/-3/5/2` defaults whereas `BLAST+` `-task blastn` uses `2/-3/5/2`. |
+| `min_hsp_len` & tie-break | `1` bp; `bitscore` DESC then `evalue` ASC | `TODO_VERIFY_EMPIRICALLY_ON_GGDC3` | Exact server tie-breaking on `evalue == 0.0` not published in Meier-Kolthoff et al. (2013, 2022). |
+| GLM calibration coefficients (dDDH% & CIs) | Empirical fit / unverified stub (`NA`) | **Verified (Not Static Constants); `TODO_VERIFY_FROM_LITERATURE`** | Meier-Kolthoff et al. (2013, Additional file 1) provides empirical DDH benchmark/error-ratio datasets and fits nonparametric splines/quasi-binomial GLMs rather than publishing universal static GGDC 3.0 formula weights; exact GGDC 3.0 web-server coefficients are unpublished and require empirical calibration/verification in Milestone 2. |
+
+---
+
+## 6. Modular Interfaces & Content-Addressed Caching
+
+```
+FASTA QC + SHA256  ──▶  [Optional Prefilter: skani]
+                                │
+                                ▼
+                    [Alignment Engine Trait]
+             (blastn | experimental: nucmer, mmseqs2)
+                                │ (stdout stream; no raw BLAST files on disk)
+                                ▼
+                  [Greedy-with-Trimming Resolver]
+                  (btop_exact | interval | greedy)
+                                │
+                                ▼
+                 [GBDP Distance Math: d0, d4, d6, ΔGC]
+                                │
+                                ▼
+          [Lock-Free Pair Cache JSON + SQLite + Parquet]
+                                │
+                                ▼
+                [R GLM Calibrator & Validation Suite]
+```
+
+- **Per-Genome DB Cache:** `04_results/cache/blastdb/<genome_sha256>/blastdb.*` built atomically (`tempdir` + `fs::rename`), shared safely across concurrent workers.
+- **Per-Pair Result Cache:** `04_results/cache/pairs/<pair_id[0..2]>/<pair_id>__<param_hash>.json`, where `param_hash = SHA256(canonical_engine_and_trim_params)`. Any parameter tweak invalidates only affected parameter keys.
+- **SQLite & Parquet Store:** `04_results/pair_cache.sqlite` (tables `genomes`, `pair_distances`, `runs` keyed on `(pair_id, param_hash)`) + optional Parquet export via `arrow`.
+
+---
+
+## 7. "Yes, and" Benchmark Acceptance Criteria
+
+All experimental engines, prefilters, and calibration updates must be evaluated against the GGDC 3.0 benchmark panel (`01_data/ggdc_benchmark/`) using the following acceptance gates (`TODO_CONFIRM_WITH_PI` in `DECISIONS.md`):
+
+| Benchmark Dimension | Metric / Gate | Target Acceptance Threshold | Failure Action |
+| :--- | :--- | :--- | :--- |
+| **Mathematical Invariants** | Self-distance `d(A,A)`, symmetry `|d(A,B)-d(B,A)|`, repeat coverage | Exact `0.0` (exact IEEE equality); `cov <= 1.0` | Block release; fix core Rust logic |
+| **Stage A: Distance Agreement (`blastn`)** | Pearson $r$, MAE, 95% Bland-Altman LoA vs GGDC 3.0 `d4` | $r \ge 0.999$, MAE $\le 0.002$ (`TODO_CONFIRM_WITH_PI`) | Audit BLAST+ flags (`-word_size`, `-dust`, `-evalue`, trim tie-break) |
+| **Stage B: Prediction Agreement (GLM)** | Formula 2 dDDH% MAE, RMSE, 70% & 79% concordance | MAE $\le 1.0\%$ dDDH; $\ge 98\%$ concordance outside `[65%, 75%]` grey zone | Compare published Meier-Kolthoff 2013 GLM vs empirical GGDC 3.0 recalibration |
+| **`skani` Prefilter Gate** | Recall on pairs with GGDC Formula 2 dDDH $> 50\%$ | **0 false negatives** (`100%` recall at chosen `skani` ANI cutoff) and $\ge 5\times$ speedup on sparse sets | Lower `skani` prefilter ANI threshold until 0 FN with safety margin |
+| **Fast Engines (`nucmer`, `mmseqs2`)** | $d_4$ MAE vs `blastn` reference and wall-clock speedup | Pareto-documented (e.g., $\ge 5\times$ faster with explicit MAE/LoA envelope) | Keep strictly labeled `EXPERIMENTAL_FAST_APPROX` |
+| **50-Batch Throughput** | Worker scaling, oversubscription, cache race rate | `0` cache corruptions, `0` thread oversubscription (`jobs * threads <= cores`) | Enforce Nextflow `maxForks` + atomic rename |

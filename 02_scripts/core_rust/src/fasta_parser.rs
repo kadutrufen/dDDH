@@ -1,0 +1,422 @@
+//! Streaming FASTA validation, QC statistics, canonical genome hashing, and pair IDs.
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use crate::sha256_digest::{sha256_str, Sha256Hasher};
+
+#[derive(Clone, Debug)]
+pub struct CanonicalContig {
+    pub canonical_id: String,
+    pub original_header: String,
+    pub sequence_bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GenomeQualityControl {
+    pub label: String,
+    pub input_path: String,
+    pub file_sha256: String,
+    pub genome_sha256: String,
+    pub contig_count: usize,
+    pub total_length: u64,
+    pub unambiguous_length: u64,
+    pub ambiguous_length: u64,
+    pub gc_percentage: f64,
+    pub contig_n50: u64,
+    pub longest_contig: u64,
+    pub canonical_contigs: Vec<CanonicalContig>,
+}
+
+/// Canonical unordered pair identifier shared across pair, query, all-vs-all, and batch modes.
+/// pair_id(first, second) = SHA256(min(first_hash, second_hash) || max(first_hash, second_hash)).
+pub fn unordered_pair_id(first_hash: &str, second_hash: &str) -> String {
+    let (smaller_hash, larger_hash) = if first_hash <= second_hash {
+        (first_hash, second_hash)
+    } else {
+        (second_hash, first_hash)
+    };
+    let mut combined_hashes = String::with_capacity(smaller_hash.len() + larger_hash.len());
+    combined_hashes.push_str(smaller_hash);
+    combined_hashes.push_str(larger_hash);
+    sha256_str(&combined_hashes)
+}
+
+pub fn genome_label_from_path(fasta_path: &Path) -> String {
+    let mut filename = fasta_path
+        .file_name()
+        .and_then(|stem_os| stem_os.to_str())
+        .unwrap_or("genome")
+        .to_string();
+    for suffix in [".gz", ".fasta", ".fna", ".fa", ".fas"] {
+        if filename.ends_with(suffix) && filename.len() > suffix.len() {
+            filename.truncate(filename.len() - suffix.len());
+        }
+    }
+    filename
+}
+
+fn is_valid_iupac_nucleotide(nucleotide_byte: u8) -> bool {
+    matches!(
+        nucleotide_byte.to_ascii_uppercase(),
+        b'A' | b'C' | b'G' | b'T' | b'R' | b'Y' | b'K' | b'M' | b'S' | b'W' | b'B' | b'D' | b'H'
+            | b'V' | b'N'
+    )
+}
+
+struct RawContig {
+    header: String,
+    sequence_bytes: Vec<u8>,
+    sha256: String,
+    original_index: usize,
+}
+
+fn finalize_contig(
+    header: String,
+    sequence_bytes: Vec<u8>,
+    original_index: usize,
+    path_display: &str,
+) -> Result<RawContig, String> {
+    if sequence_bytes.is_empty() {
+        return Err(format!(
+            "FASTA QC error in {}: contig '{}' has zero bases",
+            path_display, header
+        ));
+    }
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(&sequence_bytes);
+    Ok(RawContig {
+        header,
+        sequence_bytes,
+        sha256: hasher.finalize_hex(),
+        original_index,
+    })
+}
+
+fn compute_n50(lengths_descending: &[u64], total_length: u64) -> u64 {
+    if lengths_descending.is_empty() || total_length == 0 {
+        return 0;
+    }
+    let half_genome_target = (total_length + 1) / 2;
+    let mut cumulative_length = 0u64;
+    for &contig_length in lengths_descending {
+        cumulative_length += contig_length;
+        if cumulative_length >= half_genome_target {
+            return contig_length;
+        }
+    }
+    0
+}
+
+pub fn parse_fasta_qc(fasta_path: &Path) -> Result<GenomeQualityControl, String> {
+    let path_string = fasta_path.to_string_lossy().to_string();
+    let is_gzipped = path_string.ends_with(".gz");
+
+    let mut gzip_child_opt = None;
+    let buffered_reader: Box<dyn BufRead> = if is_gzipped {
+        let mut gzip_child = Command::new("gzip")
+            .arg("-dc")
+            .arg(fasta_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|io_error| format!("Failed to spawn gzip -dc for {}: {}", path_string, io_error))?;
+        let child_stdout = gzip_child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("Failed to capture gzip stdout for {}", path_string))?;
+        gzip_child_opt = Some(gzip_child);
+        Box::new(BufReader::with_capacity(64 * 1024, child_stdout))
+    } else {
+        let fasta_file = File::open(fasta_path)
+            .map_err(|io_error| format!("Failed to open FASTA {}: {}", path_string, io_error))?;
+        Box::new(BufReader::with_capacity(64 * 1024, fasta_file))
+    };
+
+    let qc_result = parse_reader_qc(buffered_reader, fasta_path, &path_string);
+
+    if let Some(gzip_child) = gzip_child_opt {
+        let gzip_output = gzip_child
+            .wait_with_output()
+            .map_err(|io_error| format!("Failed waiting for gzip on {}: {}", path_string, io_error))?;
+        if !gzip_output.status.success() {
+            let error_message = String::from_utf8_lossy(&gzip_output.stderr);
+            return Err(format!(
+                "gzip -dc failed for {}: {}",
+                path_string,
+                error_message.trim()
+            ));
+        }
+    }
+
+    qc_result
+}
+
+fn parse_reader_qc(
+    mut buffered_reader: Box<dyn BufRead>,
+    fasta_path: &Path,
+    path_string: &str,
+) -> Result<GenomeQualityControl, String> {
+    let mut file_hasher = Sha256Hasher::new();
+    let mut raw_contigs: Vec<RawContig> = Vec::new();
+    let mut current_header: Option<String> = None;
+    let mut current_sequence: Vec<u8> = Vec::new();
+    let mut line_buffer: Vec<u8> = Vec::with_capacity(4096);
+    let mut line_number: usize = 0;
+
+    let mut total_length: u64 = 0;
+    let mut unambiguous_length: u64 = 0;
+    let mut gc_base_count: u64 = 0;
+    let mut ambiguous_length: u64 = 0;
+
+    loop {
+        line_buffer.clear();
+        let bytes_read = buffered_reader
+            .read_until(b'\n', &mut line_buffer)
+            .map_err(|io_error| {
+                format!(
+                    "I/O error reading {} at line {}: {}",
+                    path_string,
+                    line_number + 1,
+                    io_error
+                )
+            })?;
+        if bytes_read == 0 {
+            break;
+        }
+        line_number += 1;
+        file_hasher.update(&line_buffer);
+
+        let trimmed_end = line_buffer
+            .iter()
+            .rposition(|&byte_val| !matches!(byte_val, b'\r' | b'\n' | b' ' | b'\t'))
+            .map(|last_idx| last_idx + 1)
+            .unwrap_or(0);
+        let right_trimmed = &line_buffer[..trimmed_end];
+        let leading_start = right_trimmed
+            .iter()
+            .position(|&byte_val| !matches!(byte_val, b' ' | b'\t'))
+            .unwrap_or(right_trimmed.len());
+        let cleaned_line = &right_trimmed[leading_start..];
+
+        if cleaned_line.is_empty() {
+            continue;
+        }
+
+        if cleaned_line[0] == b'>' {
+            if let Some(finished_header) = current_header.take() {
+                let contig_index = raw_contigs.len();
+                raw_contigs.push(finalize_contig(
+                    finished_header,
+                    std::mem::take(&mut current_sequence),
+                    contig_index,
+                    path_string,
+                )?);
+            }
+            let raw_header = String::from_utf8_lossy(&cleaned_line[1..])
+                .trim()
+                .to_string();
+            let header_token = raw_header
+                .split_whitespace()
+                .next()
+                .unwrap_or("contig")
+                .to_string();
+            if header_token.is_empty() {
+                return Err(format!(
+                    "FASTA QC error in {} line {}: empty contig header",
+                    path_string, line_number
+                ));
+            }
+            current_header = Some(header_token);
+        } else {
+            if current_header.is_none() {
+                return Err(format!(
+                    "FASTA QC error in {} line {}: sequence data before first '>' header",
+                    path_string, line_number
+                ));
+            }
+            for &raw_byte in cleaned_line {
+                if matches!(raw_byte, b' ' | b'\t' | b'\r' | b'\n') {
+                    continue;
+                }
+                if !is_valid_iupac_nucleotide(raw_byte) {
+                    return Err(format!(
+                        "FASTA QC error in {} line {} (contig '{}'): invalid nucleotide byte '{}' (0x{:02x})",
+                        path_string,
+                        line_number,
+                        current_header.as_deref().unwrap_or("?"),
+                        if raw_byte.is_ascii_graphic() { raw_byte as char } else { '?' },
+                        raw_byte
+                    ));
+                }
+                let uppercase_byte = raw_byte.to_ascii_uppercase();
+                current_sequence.push(uppercase_byte);
+                total_length += 1;
+                match uppercase_byte {
+                    b'A' | b'T' => unambiguous_length += 1,
+                    b'G' | b'C' => {
+                        unambiguous_length += 1;
+                        gc_base_count += 1;
+                    }
+                    _ => ambiguous_length += 1,
+                }
+            }
+        }
+    }
+
+    if let Some(finished_header) = current_header.take() {
+        let contig_index = raw_contigs.len();
+        raw_contigs.push(finalize_contig(
+            finished_header,
+            current_sequence,
+            contig_index,
+            path_string,
+        )?);
+    }
+
+    if raw_contigs.is_empty() {
+        return Err(format!(
+            "FASTA QC error in {}: no contigs found",
+            path_string
+        ));
+    }
+    if unambiguous_length == 0 {
+        return Err(format!(
+            "FASTA QC error in {}: genome contains zero unambiguous A/C/G/T bases",
+            path_string
+        ));
+    }
+
+    raw_contigs.sort_by(|left_contig, right_contig| {
+        left_contig
+            .sha256
+            .cmp(&right_contig.sha256)
+            .then_with(|| left_contig.original_index.cmp(&right_contig.original_index))
+    });
+
+    let mut genome_hasher = Sha256Hasher::new();
+    let mut contig_lengths = Vec::with_capacity(raw_contigs.len());
+    let mut canonical_contigs = Vec::with_capacity(raw_contigs.len());
+
+    for (contig_index, raw_contig) in raw_contigs.into_iter().enumerate() {
+        let contig_length = raw_contig.sequence_bytes.len() as u64;
+        contig_lengths.push(contig_length);
+        let record_line = format!("{}:{}\n", contig_length, raw_contig.sha256);
+        genome_hasher.update(record_line.as_bytes());
+        canonical_contigs.push(CanonicalContig {
+            canonical_id: format!("c{:06}", contig_index + 1),
+            original_header: raw_contig.header,
+            sequence_bytes: raw_contig.sequence_bytes,
+        });
+    }
+
+    contig_lengths.sort_unstable_by(|left_len, right_len| right_len.cmp(left_len));
+    let longest_contig = contig_lengths[0];
+    let contig_n50 = compute_n50(&contig_lengths, total_length);
+    let gc_percentage = 100.0 * (gc_base_count as f64) / (unambiguous_length as f64);
+
+    Ok(GenomeQualityControl {
+        label: genome_label_from_path(fasta_path),
+        input_path: path_string.to_string(),
+        file_sha256: file_hasher.finalize_hex(),
+        genome_sha256: genome_hasher.finalize_hex(),
+        contig_count: canonical_contigs.len(),
+        total_length,
+        unambiguous_length,
+        ambiguous_length,
+        gc_percentage,
+        contig_n50,
+        longest_contig,
+        canonical_contigs,
+    })
+}
+
+pub fn write_canonical_fasta(
+    genome_qc: &GenomeQualityControl,
+    output_path: &Path,
+) -> Result<(), String> {
+    let output_file = File::create(output_path).map_err(|io_error| {
+        format!(
+            "Failed creating canonical FASTA {}: {}",
+            output_path.display(),
+            io_error
+        )
+    })?;
+    let mut buffered_writer = std::io::BufWriter::with_capacity(64 * 1024, output_file);
+    for contig in &genome_qc.canonical_contigs {
+        writeln!(
+            buffered_writer,
+            ">{} {}",
+            contig.canonical_id, contig.original_header
+        )
+        .map_err(|io_error| format!("Write error {}: {}", output_path.display(), io_error))?;
+        for sequence_chunk in contig.sequence_bytes.chunks(80) {
+            buffered_writer
+                .write_all(sequence_chunk)
+                .map_err(|io_error| format!("Write error {}: {}", output_path.display(), io_error))?;
+            buffered_writer
+                .write_all(b"\n")
+                .map_err(|io_error| format!("Write error {}: {}", output_path.display(), io_error))?;
+        }
+    }
+    buffered_writer
+        .flush()
+        .map_err(|io_error| format!("Flush error {}: {}", output_path.display(), io_error))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn test_unordered_pair_id_symmetry() {
+        let hash_alpha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let hash_beta = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        assert_eq!(
+            unordered_pair_id(hash_alpha, hash_beta),
+            unordered_pair_id(hash_beta, hash_alpha)
+        );
+        assert_eq!(unordered_pair_id(hash_alpha, hash_alpha).len(), 64);
+    }
+
+    #[test]
+    fn test_fasta_canonical_invariance_and_gc() {
+        let fasta_text_one = ">ctg1 first\nacgt\nACGTN\n>ctg2\nggcc\n";
+        let fasta_text_two = ">renamed_two\nGG\nCC\n>renamed_one\nACGTAC\ngtn\n";
+        let qc_one = parse_reader_qc(
+            Box::new(BufReader::new(Cursor::new(fasta_text_one.as_bytes()))),
+            Path::new("genome_one.fna"),
+            "genome_one.fna",
+        )
+        .unwrap();
+        let qc_two = parse_reader_qc(
+            Box::new(BufReader::new(Cursor::new(fasta_text_two.as_bytes()))),
+            Path::new("genome_two.fna"),
+            "genome_two.fna",
+        )
+        .unwrap();
+
+        assert_ne!(qc_one.file_sha256, qc_two.file_sha256);
+        assert_eq!(qc_one.genome_sha256, qc_two.genome_sha256);
+        assert_eq!(qc_one.total_length, 13);
+        assert_eq!(qc_one.unambiguous_length, 12);
+        assert_eq!(qc_one.ambiguous_length, 1);
+        assert!((qc_one.gc_percentage - (800.0 / 12.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_rejects_protein_fasta() {
+        let protein_fasta = ">prot1\nMKTAYIAKQRQISFVKSHFSRQ\n";
+        let parse_error = parse_reader_qc(
+            Box::new(BufReader::new(Cursor::new(protein_fasta.as_bytes()))),
+            Path::new("protein.faa"),
+            "protein.faa",
+        )
+        .unwrap_err();
+        assert!(parse_error.contains("invalid nucleotide byte"));
+    }
+}

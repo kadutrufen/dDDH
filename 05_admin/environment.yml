@@ -1,0 +1,31 @@
+name: dddh
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  # Primary and experimental alignment / prefiltering engines
+  # NOTE: Benchmark BLAST+ 2.16.0 sensitivity against GGDC 3.0 in Milestone 2
+  # (Meier-Kolthoff et al. 2022 Nucl Acids Res 50:W210-W215).
+  - blast=2.16.0
+  - skani=0.3.2
+  - mummer4=4.0.1
+  - mmseqs2
+
+  # Workflow orchestration & JVM (explicitly pin OpenJDK 21 so Nextflow avoids global JDK 25)
+  - openjdk=21
+  - nextflow>=24.04
+
+  # Local pair cache database (dddh-core Rust binary is compiled separately and installed into $CONDA_PREFIX/bin)
+  - sqlite>=3.45
+
+  # R statistical calibration, validation, caching, and phylogenetics
+  - r-base>=4.4
+  - r-ape>=5.8
+  - r-arrow
+  - r-dbi
+  - r-rsqlite
+  - r-jsonlite
+  - r-data.table
+  - r-ggplot2
+  - r-optparse
+  - r-testthat

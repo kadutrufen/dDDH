@@ -1,0 +1,37 @@
+# Rust build artifacts
+02_scripts/core_rust/target/
+
+# Pipeline outputs, caches, and workflow runtime directories
+04_results/
+03_results/
+.nextflow/
+.nextflow.log*
+work/
+
+# Large genome / benchmark FASTA sequence files
+01_data/bacterial_genomes/*.fa
+01_data/bacterial_genomes/*.fna
+01_data/bacterial_genomes/*.fasta
+01_data/bacterial_genomes/*.fas
+01_data/bacterial_genomes/*.gz
+01_data/synthetic/*.fa
+01_data/synthetic/*.fna
+01_data/synthetic/*.fasta
+01_data/synthetic/*.fas
+01_data/synthetic/*.gz
+01_data/ggdc_benchmark/genomes/
+
+# Keep benchmark documentation and schema templates tracked
+!01_data/ggdc_benchmark/README.md
+!01_data/ggdc_benchmark/benchmark_template.tsv
+!01_data/ggdc_benchmark/pilot_5genomes_ggdc_template.tsv
+
+# OS, editor, and R/Python scratch files
+*~
+*.swp
+*.swo
+.DS_Store
+__pycache__/
+.Rhistory
+.RData
+.Rproj.user/
