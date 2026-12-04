@@ -8,6 +8,72 @@ use std::path::Path;
 use crate::blast_aligner::BlastConfig;
 use crate::fasta_parser::GenomeQualityControl;
 
+#[derive(Clone, Copy, Debug)]
+pub struct QualityControlThresholds {
+    pub minimum_mean_coverage: f64,
+    pub minimum_hsp_total_bp: u64,
+}
+
+impl Default for QualityControlThresholds {
+    fn default() -> Self {
+        Self {
+            minimum_mean_coverage: 0.05,
+            minimum_hsp_total_bp: 0,
+        }
+    }
+}
+
+/// Evaluate biological/alignment QC warning flags without mutating raw GBDP distances.
+/// Emits sorted semicolon-delimited flags or `"NONE"` when no flag triggers.
+pub fn evaluate_qc_flags(
+    status: &str,
+    len_query: u64,
+    len_ref: u64,
+    delta_gc: f64,
+    mean_coverage: Option<f64>,
+    hsp_length_sum: Option<f64>,
+    skani_ani: Option<f64>,
+    skani_af_query: Option<f64>,
+    skani_af_ref: Option<f64>,
+    thresholds: &QualityControlThresholds,
+) -> String {
+    let mut active_flags: Vec<&'static str> = Vec::new();
+
+    if status == "OK" {
+        let low_mean_coverage = mean_coverage.unwrap_or(0.0) < thresholds.minimum_mean_coverage;
+        let low_hsp_total = thresholds.minimum_hsp_total_bp > 0
+            && hsp_length_sum.unwrap_or(0.0) < (thresholds.minimum_hsp_total_bp as f64);
+        if low_mean_coverage || low_hsp_total {
+            active_flags.push("LOW_COVERAGE_D4_UNRELIABLE");
+        }
+    }
+
+    if let (Some(ani_value), Some(af_query_value), Some(af_ref_value)) =
+        (skani_ani, skani_af_query, skani_af_ref)
+    {
+        if ani_value >= 95.0 && af_query_value.min(af_ref_value) < 10.0 {
+            active_flags.push("SKANI_HIGH_ANI_LOW_AF");
+        }
+    }
+
+    if delta_gc > 1.0 {
+        active_flags.push("DELTA_GC_GT_1PCT");
+    }
+
+    let min_genome_length = len_query.min(len_ref).max(1) as f64;
+    let max_genome_length = len_query.max(len_ref) as f64;
+    if (max_genome_length / min_genome_length) > 2.0 {
+        active_flags.push("SIZE_ASYMMETRY_GT_2X");
+    }
+
+    if active_flags.is_empty() {
+        return "NONE".to_string();
+    }
+    active_flags.sort_unstable();
+    active_flags.dedup();
+    active_flags.join(";")
+}
+
 #[derive(Clone, Debug)]
 pub struct PairOutputRow {
     pub pair_identifier: String,
@@ -38,6 +104,7 @@ pub struct PairOutputRow {
     pub parameter_hash: String,
     pub cache_hit: bool,
     pub status: String,
+    pub qc_flags: String,
     pub elapsed_milliseconds: u128,
     pub skani_ani: Option<f64>,
     pub skani_af_query: Option<f64>,
@@ -109,7 +176,7 @@ pub fn write_tsv_results(
 
     write!(
         buffered_writer,
-        "pair_id\tquery_label\tref_label\thash_query\thash_ref\tlen_query\tlen_ref\tcontigs_query\tcontigs_ref\tgc_query\tgc_ref\tdelta_gc\td0\td4\td6\thsp_count_raw\thsp_count_trimmed\thsp_len_sum\tident_sum\tcov_query\tcov_ref\tmean_cov\thsp_ident_pct\tengine\ttrim_mode\tparam_hash\tcache_hit\tstatus\telapsed_ms"
+        "pair_id\tquery_label\tref_label\thash_query\thash_ref\tlen_query\tlen_ref\tcontigs_query\tcontigs_ref\tgc_query\tgc_ref\tdelta_gc\td0\td4\td6\thsp_count_raw\thsp_count_trimmed\thsp_len_sum\tident_sum\tcov_query\tcov_ref\tmean_cov\thsp_ident_pct\tengine\ttrim_mode\tparam_hash\tcache_hit\tstatus\tqc_flags\telapsed_ms"
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     if include_skani_columns {
@@ -122,7 +189,7 @@ pub fn write_tsv_results(
     for pair_row in pair_rows {
         write!(
             buffered_writer,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{:.6}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{:.6}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             pair_row.pair_identifier,
             pair_row.query_label,
             pair_row.ref_label,
@@ -151,6 +218,7 @@ pub fn write_tsv_results(
             pair_row.parameter_hash,
             pair_row.cache_hit,
             pair_row.status,
+            pair_row.qc_flags,
             pair_row.elapsed_milliseconds,
         )
         .map_err(|io_error| format!("Write error: {}", io_error))?;
@@ -260,6 +328,37 @@ pub fn write_symmetric_matrix(
     Ok(())
 }
 
+fn write_counts_json_object(
+    buffered_writer: &mut BufWriter<File>,
+    counts_map: &BTreeMap<String, usize>,
+    indent_spaces: usize,
+    trailing_comma: &str,
+) -> Result<(), String> {
+    let indent_text = " ".repeat(indent_spaces);
+    if counts_map.is_empty() {
+        writeln!(buffered_writer, "{{}}{}", trailing_comma)
+            .map_err(|io_error| format!("Write error: {}", io_error))?;
+        return Ok(());
+    }
+    writeln!(buffered_writer, "{{").map_err(|io_error| format!("Write error: {}", io_error))?;
+    let total_entries = counts_map.len();
+    for (entry_index, (entry_key, entry_count)) in counts_map.iter().enumerate() {
+        let entry_comma = if entry_index + 1 < total_entries { "," } else { "" };
+        writeln!(
+            buffered_writer,
+            "{}  \"{}\": {}{}",
+            indent_text,
+            escape_json_string(entry_key),
+            entry_count,
+            entry_comma
+        )
+        .map_err(|io_error| format!("Write error: {}", io_error))?;
+    }
+    writeln!(buffered_writer, "{}}}{}", indent_text, trailing_comma)
+        .map_err(|io_error| format!("Write error: {}", io_error))?;
+    Ok(())
+}
+
 pub fn write_run_manifest(
     output_path: &Path,
     execution_mode: &str,
@@ -272,6 +371,8 @@ pub fn write_run_manifest(
     skani_version: Option<&str>,
     ani_enabled: bool,
     prefilter_ani_cutoff: f64,
+    prefilter_af_cutoff: f64,
+    qc_thresholds: &QualityControlThresholds,
     blast_config: &BlastConfig,
     genome_list: &[GenomeQualityControl],
     pair_rows: &[PairOutputRow],
@@ -292,8 +393,19 @@ pub fn write_run_manifest(
     let cache_hits_count = pair_rows.iter().filter(|pair_row| pair_row.cache_hit).count();
     let prefiltered_count = pair_rows
         .iter()
-        .filter(|pair_row| pair_row.status == "PREFILTERED_BELOW_ANI_CUTOFF")
+        .filter(|pair_row| pair_row.status.starts_with("PREFILTERED_"))
         .count();
+    let mut status_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut qc_flag_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for pair_row in pair_rows {
+        *status_counts.entry(pair_row.status.clone()).or_insert(0) += 1;
+        for flag_token in pair_row.qc_flags.split(';') {
+            let trimmed_flag = flag_token.trim();
+            if !trimmed_flag.is_empty() {
+                *qc_flag_counts.entry(trimmed_flag.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
     let output_file = File::create(output_path).map_err(|io_error| {
         format!(
             "Failed creating manifest {}: {}",
@@ -444,8 +556,26 @@ pub fn write_run_manifest(
         .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
-        "    \"prefilter_ani\": {:.4}",
+        "    \"prefilter_ani\": {:.4},",
         prefilter_ani_cutoff
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "    \"prefilter_af\": {:.4},",
+        prefilter_af_cutoff
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "    \"min_mean_cov\": {:.6},",
+        qc_thresholds.minimum_mean_coverage
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "    \"min_hsp_total_bp\": {}",
+        qc_thresholds.minimum_hsp_total_bp
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(buffered_writer, "  }},").map_err(|io_error| format!("Write error: {}", io_error))?;
@@ -472,6 +602,12 @@ pub fn write_run_manifest(
         prefiltered_count
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
+    write!(buffered_writer, "    \"status_counts\": ")
+        .map_err(|io_error| format!("Write error: {}", io_error))?;
+    write_counts_json_object(&mut buffered_writer, &status_counts, 4, ",")?;
+    write!(buffered_writer, "    \"qc_flag_counts\": ")
+        .map_err(|io_error| format!("Write error: {}", io_error))?;
+    write_counts_json_object(&mut buffered_writer, &qc_flag_counts, 4, ",")?;
     writeln!(
         buffered_writer,
         "    \"total_elapsed_ms\": {}",
@@ -600,4 +736,89 @@ pub fn write_run_manifest(
         .flush()
         .map_err(|io_error| format!("Flush error: {}", io_error))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_evaluate_qc_flags_none_when_clean() {
+        let thresholds = QualityControlThresholds::default();
+        let clean_flags = evaluate_qc_flags(
+            "OK",
+            3_000_000,
+            3_200_000,
+            0.35,
+            Some(0.62),
+            Some(1_900_000.0),
+            Some(96.4),
+            Some(61.0),
+            Some(58.0),
+            &thresholds,
+        );
+        assert_eq!(clean_flags, "NONE");
+    }
+
+    #[test]
+    fn test_evaluate_qc_flags_sorted_multi_flag_emission() {
+        let thresholds = QualityControlThresholds {
+            minimum_mean_coverage: 0.05,
+            minimum_hsp_total_bp: 50_000,
+        };
+        let combined_flags = evaluate_qc_flags(
+            "OK",
+            6_000_000,
+            2_500_000,
+            2.49,
+            Some(0.012),
+            Some(48_000.0),
+            Some(100.0),
+            Some(1.35),
+            Some(1.00),
+            &thresholds,
+        );
+        assert_eq!(
+            combined_flags,
+            "DELTA_GC_GT_1PCT;LOW_COVERAGE_D4_UNRELIABLE;SIZE_ASYMMETRY_GT_2X;SKANI_HIGH_ANI_LOW_AF"
+        );
+    }
+
+    #[test]
+    fn test_evaluate_qc_flags_min_hsp_total_bp_and_prefiltered_behavior() {
+        let thresholds = QualityControlThresholds {
+            minimum_mean_coverage: 0.05,
+            minimum_hsp_total_bp: 100_000,
+        };
+        let hsp_floor_flags = evaluate_qc_flags(
+            "OK",
+            500_000,
+            500_000,
+            0.20,
+            Some(0.18),
+            Some(90_000.0),
+            None,
+            None,
+            None,
+            &thresholds,
+        );
+        assert_eq!(hsp_floor_flags, "LOW_COVERAGE_D4_UNRELIABLE");
+
+        let prefiltered_flags = evaluate_qc_flags(
+            "PREFILTERED_BELOW_AF_CUTOFF",
+            2_000_000,
+            1_800_000,
+            2.49,
+            None,
+            None,
+            Some(100.0),
+            Some(1.35),
+            Some(1.00),
+            &thresholds,
+        );
+        assert_eq!(
+            prefiltered_flags,
+            "DELTA_GC_GT_1PCT;SKANI_HIGH_ANI_LOW_AF"
+        );
+    }
 }

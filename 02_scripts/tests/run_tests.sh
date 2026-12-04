@@ -84,12 +84,18 @@ else
   echo "      Skipping cargo test (cargo unavailable in runtime-only environment); testing ${DDDH_BIN}"
 fi
 
-echo "[3/8] Generating deterministic synthetic test genomes..."
-rm -f "${SYNTHETIC_DIR}"/syn_*.fna
-Rscript "${REPO_ROOT}/02_scripts/tests/generate_synthetic.R" --out-dir "${SYNTHETIC_DIR}"
-
 rm -rf "${OUTPUT_DIR}"
 mkdir -p "${OUTPUT_DIR}"
+GUARDRAIL_DIR="${OUTPUT_DIR}/guardrail_inputs"
+
+echo "[3/8] Generating deterministic synthetic test genomes..."
+rm -f "${SYNTHETIC_DIR}"/syn_*.fna
+Rscript "${REPO_ROOT}/02_scripts/tests/generate_synthetic.R" \
+  --out-dir "${SYNTHETIC_DIR}" \
+  --guardrail-out-dir "${GUARDRAIL_DIR}"
+cp "${SYNTHETIC_DIR}/synthetic_reference_genome.fna" "${GUARDRAIL_DIR}/"
+cp "${SYNTHETIC_DIR}/synthetic_95pct_extra_repeats.fna" "${GUARDRAIL_DIR}/"
+cp "${SYNTHETIC_DIR}/synthetic_72pct_partial_gc_shift.fna" "${GUARDRAIL_DIR}/"
 
 FASTA_REFERENCE="${SYNTHETIC_DIR}/synthetic_reference_genome.fna"
 FASTA_REORDERED="${SYNTHETIC_DIR}/synthetic_reference_reordered.fna"
@@ -157,6 +163,28 @@ printf "%s\n%s\n%s\n" "${FASTA_REORDERED}" "${FASTA_REPEATS}" "${FASTA_DIVERGED}
   --out "${OUTPUT_DIR}/all_vs_all_prefiltered.tsv" \
   --manifest "${OUTPUT_DIR}/manifest_prefiltered.json"
 
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REPEATS}" \
+  --prefilter-ani 96.0 --no-cache \
+  --out "${OUTPUT_DIR}/pair_prefiltered_below_ani.tsv"
+
+"${DDDH_BIN}" all-vs-all --inputs "${GUARDRAIL_DIR}" --no-cache \
+  --jobs 4 --threads-per-blast 1 \
+  --out "${OUTPUT_DIR}/guardrail_all_vs_all.tsv" \
+  --manifest "${OUTPUT_DIR}/guardrail_manifest.json"
+
+REAL_MERIDIANIBACTER="${REPO_ROOT}/01_data/bacterial_genomes/GCA_003243975.1_ASM324397v1_genomic.fa"
+REAL_EREMIOBACTER="${REPO_ROOT}/01_data/bacterial_genomes/GCA_003244105.1_ASM324410v1_genomic.fa"
+if [[ -f "${REAL_MERIDIANIBACTER}" && -f "${REAL_EREMIOBACTER}" ]]; then
+  echo "      Verifying SKANI_HIGH_ANI_LOW_AF & --prefilter-af on GCA_003243975.1 vs GCA_003244105.1..."
+  "${DDDH_BIN}" pair --fasta-a "${REAL_MERIDIANIBACTER}" --fasta-b "${REAL_EREMIOBACTER}" \
+    --ani --no-cache --threads-per-blast 2 \
+    --out "${OUTPUT_DIR}/real_mobile_artifact_ani.tsv" \
+    --manifest "${OUTPUT_DIR}/real_mobile_artifact_ani.manifest.json"
+  "${DDDH_BIN}" pair --fasta-a "${REAL_MERIDIANIBACTER}" --fasta-b "${REAL_EREMIOBACTER}" \
+    --prefilter-ani 80.0 --prefilter-af 10.0 --no-cache \
+    --out "${OUTPUT_DIR}/real_mobile_artifact_prefiltered_af.tsv"
+fi
+
 printf "fasta_a\tfasta_b\n%s\t%s\n%s\t%s\n%s\t%s\n" \
   "${FASTA_REFERENCE}" "${FASTA_REPEATS}" \
   "${FASTA_REFERENCE}" "${FASTA_DIVERGED}" \
@@ -188,6 +216,9 @@ cache_hit_row  <- fread(file.path(output_dir, "pair_reference_vs_repeats_cache_h
 manifest_self <- fromJSON(file.path(output_dir, "manifest_reference_self.json"))
 ani_table <- fread(file.path(output_dir, "all_vs_all_with_ani.tsv"))
 prefiltered_table <- fread(file.path(output_dir, "all_vs_all_prefiltered.tsv"))
+prefiltered_below_ani_row <- fread(file.path(output_dir, "pair_prefiltered_below_ani.tsv"))
+guardrail_table <- fread(file.path(output_dir, "guardrail_all_vs_all.tsv"))
+guardrail_manifest <- fromJSON(file.path(output_dir, "guardrail_manifest.json"))
 
 # 1. File SHA256 matches system sha256sum
 stopifnot(manifest_self$genomes$file_sha256[1] == expected_sha256)
@@ -244,9 +275,12 @@ stopifnot(
 # 7. Cache hit behavior
 stopifnot(!isTRUE(cache_miss_row$cache_hit), isTRUE(cache_hit_row$cache_hit), cache_miss_row$d4 == cache_hit_row$d4)
 
-# 8. Task 2: skani --ani non-skipping companion columns
-stopifnot(all(c("status", "skani_ani", "skani_af_query", "skani_af_ref") %in% names(ani_table)))
+# 8. skani --ani non-skipping companion columns + qc_flags presence
+stopifnot(all(c("status", "qc_flags", "skani_ani", "skani_af_query", "skani_af_ref") %in% names(ani_table)))
 stopifnot(all(ani_table$status == "OK"), all(is.finite(ani_table$d4)))
+diverged_ani_mask <- (ani_table$query_label == "synthetic_72pct_partial_gc_shift") !=
+  (ani_table$ref_label == "synthetic_72pct_partial_gc_shift")
+stopifnot(all(grepl("DELTA_GC_GT_1PCT", ani_table$qc_flags[diverged_ani_mask], fixed = TRUE)))
 repeats_ani_row <- ani_table[
   (query_label == "synthetic_reference_genome" & ref_label == "synthetic_95pct_extra_repeats") |
     (query_label == "synthetic_95pct_extra_repeats" & ref_label == "synthetic_reference_genome")
@@ -254,13 +288,13 @@ repeats_ani_row <- ani_table[
 stopifnot(nrow(repeats_ani_row) == 1L)
 stopifnot(repeats_ani_row$skani_ani >= 94.0 && repeats_ani_row$skani_ani <= 96.0)
 
-# 9. Task 2: skani --prefilter-ani 80.0 skips distant diverged pairs with NA (not silent zeroes)
+# 9. skani --prefilter-ani classifications: NO_SKANI_HIT vs BELOW_ANI_CUTOFF
 is_distant_diverged_pair <- (
   (prefiltered_table$query_label == "synthetic_72pct_partial_gc_shift") !=
     (prefiltered_table$ref_label == "synthetic_72pct_partial_gc_shift")
 )
 stopifnot(sum(is_distant_diverged_pair) == 3L)
-stopifnot(all(prefiltered_table$status[is_distant_diverged_pair] == "PREFILTERED_BELOW_ANI_CUTOFF"))
+stopifnot(all(prefiltered_table$status[is_distant_diverged_pair] == "PREFILTERED_NO_SKANI_HIT"))
 stopifnot(all(
   is.na(prefiltered_table$d0[is_distant_diverged_pair]) &
     is.na(prefiltered_table$d4[is_distant_diverged_pair]) &
@@ -270,6 +304,58 @@ stopifnot(
   all(prefiltered_table$status[!is_distant_diverged_pair] == "OK"),
   all(is.finite(prefiltered_table$d4[!is_distant_diverged_pair]))
 )
+stopifnot(
+  prefiltered_below_ani_row$status == "PREFILTERED_BELOW_ANI_CUTOFF",
+  is.na(prefiltered_below_ani_row$d4),
+  is.finite(prefiltered_below_ani_row$skani_ani),
+  prefiltered_below_ani_row$skani_ani < 96.0
+)
+
+# 10. Low-coverage d4 guardrail flag & manifest summary
+low_cov_ref_row <- guardrail_table[
+  (query_label == "synthetic_reference_genome" & ref_label == "synthetic_low_cov_shared_island") |
+    (query_label == "synthetic_low_cov_shared_island" & ref_label == "synthetic_reference_genome")
+]
+stopifnot(nrow(low_cov_ref_row) == 1L)
+stopifnot(
+  low_cov_ref_row$status == "OK",
+  low_cov_ref_row$mean_cov < 0.05,
+  low_cov_ref_row$d4 < 0.01,
+  grepl("LOW_COVERAGE_D4_UNRELIABLE", low_cov_ref_row$qc_flags, fixed = TRUE)
+)
+stopifnot(guardrail_manifest$summary$qc_flag_counts$LOW_COVERAGE_D4_UNRELIABLE >= 1L)
+
+# 11. Real shared-mobile-element artifact (GCA_003243975.1 vs GCA_003244105.1) when genomes present
+real_ani_path <- file.path(output_dir, "real_mobile_artifact_ani.tsv")
+real_prefiltered_path <- file.path(output_dir, "real_mobile_artifact_prefiltered_af.tsv")
+if (file.exists(real_ani_path) && file.exists(real_prefiltered_path)) {
+  real_ani_row <- fread(real_ani_path)
+  real_prefiltered_row <- fread(real_prefiltered_path)
+  stopifnot(
+    real_ani_row$status == "OK",
+    real_ani_row$skani_ani >= 95.0,
+    min(real_ani_row$skani_af_query, real_ani_row$skani_af_ref) < 10.0,
+    grepl("SKANI_HIGH_ANI_LOW_AF", real_ani_row$qc_flags, fixed = TRUE),
+    grepl("DELTA_GC_GT_1PCT", real_ani_row$qc_flags, fixed = TRUE)
+  )
+  stopifnot(
+    real_prefiltered_row$status == "PREFILTERED_BELOW_AF_CUTOFF",
+    is.na(real_prefiltered_row$d0),
+    is.na(real_prefiltered_row$d4),
+    is.na(real_prefiltered_row$d6),
+    real_prefiltered_row$skani_ani >= 95.0,
+    min(real_prefiltered_row$skani_af_query, real_prefiltered_row$skani_af_ref) < 10.0,
+    grepl("SKANI_HIGH_ANI_LOW_AF", real_prefiltered_row$qc_flags, fixed = TRUE),
+    grepl("DELTA_GC_GT_1PCT", real_prefiltered_row$qc_flags, fixed = TRUE)
+  )
+  cat(sprintf(
+    "  [Real Low-AF Pair]  skani_ani=%.2f min_af=%.2f qc_flags=%s | prefilter_status=%s\n",
+    real_ani_row$skani_ani,
+    min(real_ani_row$skani_af_query, real_ani_row$skani_af_ref),
+    real_ani_row$qc_flags,
+    real_prefiltered_row$status
+  ))
+}
 
 cat("ALL ASSERTIONS PASSED:\n")
 cat(sprintf(
@@ -358,25 +444,69 @@ Rscript "${REPO_ROOT}/02_scripts/R/cluster_and_tree.R" \
   --tree-out "${OUTPUT_DIR}/fastme_tree.nwk" \
   --clusters-out "${OUTPUT_DIR}/d4_clusters.tsv"
 
-echo "[8/8] Verifying SQLite cache & Stage C skani validation summary..."
+Rscript "${REPO_ROOT}/02_scripts/R/cluster_and_tree.R" \
+  --tsv "${OUTPUT_DIR}/guardrail_all_vs_all.tsv" \
+  --metric d4 \
+  --d4-cutoff 0.03 \
+  --low-cov-d4-action warn_only \
+  --tree-out "${OUTPUT_DIR}/guardrail_warn_only_tree.nwk" \
+  --clusters-out "${OUTPUT_DIR}/guardrail_warn_only_clusters.tsv"
+
+Rscript "${REPO_ROOT}/02_scripts/R/cluster_and_tree.R" \
+  --tsv "${OUTPUT_DIR}/guardrail_all_vs_all.tsv" \
+  --metric d4 \
+  --d4-cutoff 0.03 \
+  --low-cov-d4-action mask_to_one \
+  --clamp-negative-branches TRUE \
+  --tree-out "${OUTPUT_DIR}/guardrail_masked_tree.nwk" \
+  --clusters-out "${OUTPUT_DIR}/guardrail_masked_clusters.tsv"
+
+# Verify SQLite upsert never overwrites an existing OK row with PREFILTERED_* rows
+Rscript "${REPO_ROOT}/02_scripts/R/cache_store.R" \
+  --tsv "${OUTPUT_DIR}/all_vs_all_prefiltered.tsv" \
+  --sqlite "${OUTPUT_DIR}/pair_cache.sqlite" \
+  --parquet-out "${OUTPUT_DIR}/all_vs_all_post_prefilter.parquet"
+
+echo "[8/8] Verifying SQLite cache guardrails, low-cov masking, & Stage C 2D grid..."
 Rscript - "${OUTPUT_DIR}" <<'RSCRIPT'
 library(DBI)
 library(RSQLite)
+library(data.table)
 library(jsonlite)
 output_dir <- commandArgs(trailingOnly = TRUE)[1]
 sqlite_connection <- dbConnect(SQLite(), file.path(output_dir, "pair_cache.sqlite"))
 on.exit(dbDisconnect(sqlite_connection), add = TRUE)
 pair_count <- dbGetQuery(sqlite_connection, "SELECT COUNT(*) AS row_count FROM pair_distances")$row_count[1]
+ok_count <- dbGetQuery(
+  sqlite_connection,
+  "SELECT COUNT(*) AS row_count FROM pair_distances WHERE status = 'OK' AND d4 IS NOT NULL"
+)$row_count[1]
+qc_col_count <- dbGetQuery(
+  sqlite_connection,
+  "SELECT COUNT(*) AS row_count FROM pair_distances WHERE qc_flags IS NOT NULL"
+)$row_count[1]
 skani_count <- dbGetQuery(
   sqlite_connection,
   "SELECT COUNT(*) AS row_count FROM pair_distances WHERE skani_ani IS NOT NULL"
 )$row_count[1]
-stopifnot(pair_count == 6L, skani_count >= 3L)
+stopifnot(pair_count == 6L, ok_count == 6L, qc_col_count == 6L, skani_count >= 3L)
+
+warn_clusters <- fread(file.path(output_dir, "guardrail_warn_only_clusters.tsv"))
+masked_clusters <- fread(file.path(output_dir, "guardrail_masked_clusters.tsv"))
+warn_ref_cluster <- warn_clusters[genome == "synthetic_reference_genome"]$cluster_id[1]
+warn_island_cluster <- warn_clusters[genome == "synthetic_low_cov_shared_island"]$cluster_id[1]
+masked_ref_cluster <- masked_clusters[genome == "synthetic_reference_genome"]$cluster_id[1]
+masked_island_cluster <- masked_clusters[genome == "synthetic_low_cov_shared_island"]$cluster_id[1]
+stopifnot(warn_ref_cluster == warn_island_cluster)
+stopifnot(masked_ref_cluster != masked_island_cluster)
+
 validation_summary <- fromJSON(file.path(output_dir, "mock_validation", "validation_summary.json"))
 stopifnot(isTRUE(validation_summary$stage_c_skani_prefilter$available))
+stopifnot(isTRUE(validation_summary$stage_c_skani_prefilter$af_available))
+stopifnot(nrow(validation_summary$stage_c_skani_prefilter$grid_2d) == 25L)
 cat(sprintf(
-  "      SQLite rows=%d (with skani_ani=%d) | Stage C skani sweep verified\n",
-  pair_count, skani_count
+  "      SQLite rows=%d (OK preserved=%d, qc_flags=%d, skani_ani=%d) | low-cov masking verified | Stage C 2D grid verified (%d cells)\n",
+  pair_count, ok_count, qc_col_count, skani_count, nrow(validation_summary$stage_c_skani_prefilter$grid_2d)
 ))
 RSCRIPT
 

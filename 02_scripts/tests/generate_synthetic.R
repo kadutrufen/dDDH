@@ -9,7 +9,9 @@ suppressPackageStartupMessages({
 
 option_list <- list(
   make_option("--out-dir", type = "character", default = NULL,
-              help = "Output directory [default: <repo_root>/01_data/synthetic]")
+              help = "Output directory [default: <repo_root>/01_data/synthetic]"),
+  make_option("--guardrail-out-dir", type = "character", default = NULL,
+              help = "Optional directory to also write low-coverage island artifact test FASTA")
 )
 cli_options <- parse_args(OptionParser(option_list = option_list))
 
@@ -136,3 +138,20 @@ cat(sprintf(
   "[generate_synthetic.R] Wrote 4 deterministic synthetic FASTAs to %s\n",
   output_directory
 ))
+
+if (!is.null(cli_options$`guardrail-out-dir`)) {
+  guardrail_directory <- cli_options$`guardrail-out-dir`
+  dir.create(guardrail_directory, recursive = TRUE, showWarnings = FALSE)
+  island_backbone_contig <- generate_random_sequence(25000L, gc_fraction = 0.52)
+  shared_mobile_segment <- reference_contig_two[1:900]
+  write_wrapped_fasta(
+    file.path(guardrail_directory, "synthetic_low_cov_shared_island.fna"),
+    c("low_cov_unrelated_backbone", "low_cov_shared_900bp_island"),
+    list(island_backbone_contig, shared_mobile_segment),
+    line_width = 80L
+  )
+  cat(sprintf(
+    "[generate_synthetic.R] Wrote low-coverage guardrail FASTA to %s\n",
+    guardrail_directory
+  ))
+}

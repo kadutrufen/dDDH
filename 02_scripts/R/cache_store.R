@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS pair_distances (
   engine TEXT,
   trim_mode TEXT,
   status TEXT,
+  qc_flags TEXT,
   cache_hit INTEGER,
   elapsed_ms INTEGER,
   skani_ani REAL,
@@ -102,6 +103,7 @@ CREATE TABLE IF NOT EXISTS pair_distances (
 existing_columns <- dbGetQuery(sqlite_connection, "PRAGMA table_info(pair_distances);")$name
 extra_schema_columns <- list(
   status = "TEXT",
+  qc_flags = "TEXT",
   skani_ani = "REAL",
   skani_af_query = "REAL",
   skani_af_ref = "REAL"
@@ -136,32 +138,94 @@ timestamp_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 dbBegin(sqlite_connection)
 tryCatch({
   if (!"status" %in% names(pair_table)) pair_table[, status := "OK"]
+  pair_table[is.na(status) | !nzchar(trimws(status)), status := "OK"]
+  if (!"qc_flags" %in% names(pair_table)) pair_table[, qc_flags := "NONE"]
+  pair_table[is.na(qc_flags) | !nzchar(trimws(qc_flags)), qc_flags := "NONE"]
   if (!"skani_ani" %in% names(pair_table)) pair_table[, skani_ani := NA_real_]
   if (!"skani_af_query" %in% names(pair_table)) pair_table[, skani_af_query := NA_real_]
   if (!"skani_af_ref" %in% names(pair_table)) pair_table[, skani_af_ref := NA_real_]
 
-  valid_pair_table <- pair_table[is.na(status) | status == "OK"]
-  deduplicated_pairs <- unique(valid_pair_table, by = c("pair_id", "param_hash"))
+  storable_pair_table <- copy(pair_table[status == "OK" | grepl("^PREFILTERED_", status)])
+  if (nrow(storable_pair_table) > 0L) {
+    storable_pair_table[, .status_rank := ifelse(status == "OK", 0L, 1L)]
+    setorderv(storable_pair_table, c("pair_id", "param_hash", ".status_rank"))
+    storable_pair_table[, .status_rank := NULL]
+  }
+  deduplicated_pairs <- unique(storable_pair_table, by = c("pair_id", "param_hash"))
   if (nrow(deduplicated_pairs) > 0L) {
     pair_statement <- dbSendStatement(sqlite_connection, "
       INSERT INTO pair_distances (
         pair_id, param_hash, query_label, ref_label, hash_query, hash_ref,
         len_query, len_ref, contigs_query, contigs_ref, gc_query, gc_ref, delta_gc,
         d0, d4, d6, hsp_count_raw, hsp_count_trimmed, hsp_len_sum, ident_sum,
-        cov_query, cov_ref, mean_cov, hsp_ident_pct, engine, trim_mode, status,
+        cov_query, cov_ref, mean_cov, hsp_ident_pct, engine, trim_mode, status, qc_flags,
         cache_hit, elapsed_ms, skani_ani, skani_af_query, skani_af_ref, updated_utc
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
       ON CONFLICT(pair_id, param_hash) DO UPDATE SET
         query_label = excluded.query_label,
         ref_label = excluded.ref_label,
-        d0 = excluded.d0,
-        d4 = excluded.d4,
-        d6 = excluded.d6,
-        hsp_len_sum = excluded.hsp_len_sum,
-        ident_sum = excluded.ident_sum,
-        status = excluded.status,
+        qc_flags = CASE
+          WHEN pair_distances.status = 'OK' AND excluded.status != 'OK' THEN pair_distances.qc_flags
+          ELSE excluded.qc_flags
+        END,
+        d0 = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.d0
+          ELSE pair_distances.d0
+        END,
+        d4 = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.d4
+          ELSE pair_distances.d4
+        END,
+        d6 = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.d6
+          ELSE pair_distances.d6
+        END,
+        hsp_count_raw = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.hsp_count_raw
+          ELSE pair_distances.hsp_count_raw
+        END,
+        hsp_count_trimmed = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.hsp_count_trimmed
+          ELSE pair_distances.hsp_count_trimmed
+        END,
+        hsp_len_sum = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.hsp_len_sum
+          ELSE pair_distances.hsp_len_sum
+        END,
+        ident_sum = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.ident_sum
+          ELSE pair_distances.ident_sum
+        END,
+        cov_query = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.cov_query
+          ELSE pair_distances.cov_query
+        END,
+        cov_ref = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.cov_ref
+          ELSE pair_distances.cov_ref
+        END,
+        mean_cov = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.mean_cov
+          ELSE pair_distances.mean_cov
+        END,
+        hsp_ident_pct = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.hsp_ident_pct
+          ELSE pair_distances.hsp_ident_pct
+        END,
+        cache_hit = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.cache_hit
+          ELSE pair_distances.cache_hit
+        END,
+        elapsed_ms = CASE
+          WHEN pair_distances.status IS NULL OR pair_distances.status != 'OK' OR excluded.status = 'OK' THEN excluded.elapsed_ms
+          ELSE pair_distances.elapsed_ms
+        END,
+        status = CASE
+          WHEN pair_distances.status = 'OK' AND excluded.status != 'OK' THEN pair_distances.status
+          ELSE excluded.status
+        END,
         skani_ani = COALESCE(excluded.skani_ani, pair_distances.skani_ani),
         skani_af_query = COALESCE(excluded.skani_af_query, pair_distances.skani_af_query),
         skani_af_ref = COALESCE(excluded.skani_af_ref, pair_distances.skani_af_ref),
@@ -196,6 +260,7 @@ tryCatch({
         as.character(deduplicated_pairs$engine),
         as.character(deduplicated_pairs$trim_mode),
         as.character(deduplicated_pairs$status),
+        as.character(deduplicated_pairs$qc_flags),
         as.integer(as.logical(deduplicated_pairs$cache_hit)),
         as.integer(deduplicated_pairs$elapsed_ms),
         as.numeric(deduplicated_pairs$skani_ani),

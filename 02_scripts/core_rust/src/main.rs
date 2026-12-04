@@ -27,10 +27,13 @@ use hsp_trimming::{
     compute_gbdp_distances, resolve_overlaps, HspLengthMetric, HspRecord, TrimMode,
 };
 use output_manifest::{
-    write_run_manifest, write_symmetric_matrix, write_tsv_results, PairOutputRow, RunTimings,
+    evaluate_qc_flags, write_run_manifest, write_symmetric_matrix, write_tsv_results,
+    PairOutputRow, QualityControlThresholds, RunTimings,
 };
 use pair_cache::{read_pair_cache, write_pair_cache, CachedPairRecord};
-use skani_prefilter::{compute_skani_pairwise, query_skani_version, SkaniPairHit};
+use skani_prefilter::{
+    classify_prefilter_status, compute_skani_pairwise, query_skani_version, SkaniPairHit,
+};
 
 struct TempDirGuard {
     directory_path: PathBuf,
@@ -210,6 +213,7 @@ struct IndexedGenome {
 struct SkaniConfig {
     enabled: bool,
     prefilter_ani_cutoff: f64,
+    prefilter_af_cutoff: f64,
     skani_binary: Option<PathBuf>,
 }
 
@@ -228,6 +232,7 @@ fn build_output_row(
     cache_hit: bool,
     elapsed_milliseconds: u128,
     skani_hit: Option<&SkaniPairHit>,
+    qc_thresholds: &QualityControlThresholds,
 ) -> PairOutputRow {
     let (coverage_query, coverage_ref) = if query_qc.genome_sha256 == cached_record.first_genome_hash
     {
@@ -241,6 +246,22 @@ fn build_output_row(
             cached_record.first_genome_coverage,
         )
     };
+    let status_label = "OK".to_string();
+    let skani_ani = skani_hit.map(|hit_record| hit_record.ani_percent);
+    let skani_af_query = skani_hit.map(|hit_record| hit_record.aligned_fraction_query);
+    let skani_af_ref = skani_hit.map(|hit_record| hit_record.aligned_fraction_reference);
+    let qc_flags = evaluate_qc_flags(
+        &status_label,
+        query_qc.total_length,
+        reference_qc.total_length,
+        cached_record.delta_gc_percent,
+        Some(cached_record.mean_coverage),
+        Some(cached_record.total_trimmed_length),
+        skani_ani,
+        skani_af_query,
+        skani_af_ref,
+        qc_thresholds,
+    );
 
     PairOutputRow {
         pair_identifier: cached_record.pair_identifier.clone(),
@@ -270,21 +291,41 @@ fn build_output_row(
         trim_mode: cached_record.trim_mode.clone(),
         parameter_hash: cached_record.parameter_hash.clone(),
         cache_hit,
-        status: "OK".to_string(),
+        status: status_label,
+        qc_flags,
         elapsed_milliseconds,
-        skani_ani: skani_hit.map(|hit| hit.ani_percent),
-        skani_af_query: skani_hit.map(|hit| hit.aligned_fraction_query),
-        skani_af_ref: skani_hit.map(|hit| hit.aligned_fraction_reference),
+        skani_ani,
+        skani_af_query,
+        skani_af_ref,
     }
 }
 
 fn build_prefiltered_row(
     pair_identifier: &str,
+    prefilter_status: &str,
     query_qc: &GenomeQualityControl,
     reference_qc: &GenomeQualityControl,
     blast_config: &BlastConfig,
     skani_hit: Option<&SkaniPairHit>,
+    qc_thresholds: &QualityControlThresholds,
 ) -> PairOutputRow {
+    let delta_gc = (query_qc.gc_percentage - reference_qc.gc_percentage).abs();
+    let skani_ani = skani_hit.map(|hit_record| hit_record.ani_percent);
+    let skani_af_query = skani_hit.map(|hit_record| hit_record.aligned_fraction_query);
+    let skani_af_ref = skani_hit.map(|hit_record| hit_record.aligned_fraction_reference);
+    let qc_flags = evaluate_qc_flags(
+        prefilter_status,
+        query_qc.total_length,
+        reference_qc.total_length,
+        delta_gc,
+        None,
+        None,
+        skani_ani,
+        skani_af_query,
+        skani_af_ref,
+        qc_thresholds,
+    );
+
     PairOutputRow {
         pair_identifier: pair_identifier.to_string(),
         query_label: query_qc.label.clone(),
@@ -297,7 +338,7 @@ fn build_prefiltered_row(
         contigs_ref: reference_qc.contig_count,
         gc_query: query_qc.gc_percentage,
         gc_ref: reference_qc.gc_percentage,
-        delta_gc: (query_qc.gc_percentage - reference_qc.gc_percentage).abs(),
+        delta_gc,
         distance_d0: None,
         distance_d4: None,
         distance_d6: None,
@@ -313,11 +354,12 @@ fn build_prefiltered_row(
         trim_mode: blast_config.trim_mode.as_str().to_string(),
         parameter_hash: blast_config.parameter_hash(),
         cache_hit: false,
-        status: "PREFILTERED_BELOW_ANI_CUTOFF".to_string(),
+        status: prefilter_status.to_string(),
+        qc_flags,
         elapsed_milliseconds: 0,
-        skani_ani: skani_hit.map(|hit| hit.ani_percent),
-        skani_af_query: skani_hit.map(|hit| hit.aligned_fraction_query),
-        skani_af_ref: skani_hit.map(|hit| hit.aligned_fraction_reference),
+        skani_ani,
+        skani_af_query,
+        skani_af_ref,
     }
 }
 
@@ -328,6 +370,7 @@ fn evaluate_pairs(
     worker_jobs: usize,
     blast_config: &BlastConfig,
     skani_config: &SkaniConfig,
+    qc_thresholds: &QualityControlThresholds,
 ) -> Result<(Vec<GenomeQualityControl>, Vec<PairOutputRow>, RunTimings), String> {
     let mut run_timings = RunTimings::default();
     let qc_timer = Instant::now();
@@ -377,53 +420,56 @@ fn evaluate_pairs(
             });
     }
 
-    let skani_hits_map: HashMap<(String, String), SkaniPairHit> =
-        if skani_config.enabled || skani_config.prefilter_ani_cutoff > 0.0 {
-            let skani_timer = Instant::now();
-            let skani_binary = skani_config
-                .skani_binary
-                .as_ref()
-                .ok_or("skani binary not resolved")?;
-            let skani_temp_guard = TempDirGuard::new("dddh_skani")?;
-            let unique_genome_qcs: Vec<&GenomeQualityControl> = hash_to_genome
-                .values()
-                .map(|indexed_genome| &indexed_genome.quality_control)
-                .collect();
-            let computed_hits = compute_skani_pairwise(
-                skani_binary,
-                &unique_genome_qcs,
-                &skani_temp_guard.directory_path,
-                worker_jobs,
-                skani_config.prefilter_ani_cutoff,
-            )?;
-            run_timings.skani_milliseconds = skani_timer.elapsed().as_millis();
-            computed_hits
-        } else {
-            HashMap::new()
-        };
+    let skani_hits_map: HashMap<(String, String), SkaniPairHit> = if skani_config.enabled
+        || skani_config.prefilter_ani_cutoff > 0.0
+        || skani_config.prefilter_af_cutoff > 0.0
+    {
+        let skani_timer = Instant::now();
+        let skani_binary = skani_config
+            .skani_binary
+            .as_ref()
+            .ok_or("skani binary not resolved")?;
+        let skani_temp_guard = TempDirGuard::new("dddh_skani")?;
+        let unique_genome_qcs: Vec<&GenomeQualityControl> = hash_to_genome
+            .values()
+            .map(|indexed_genome| &indexed_genome.quality_control)
+            .collect();
+        let computed_hits = compute_skani_pairwise(
+            skani_binary,
+            &unique_genome_qcs,
+            &skani_temp_guard.directory_path,
+            worker_jobs,
+            skani_config.prefilter_ani_cutoff,
+        )?;
+        run_timings.skani_milliseconds = skani_timer.elapsed().as_millis();
+        computed_hits
+    } else {
+        HashMap::new()
+    };
 
     let parameter_hash = blast_config.parameter_hash();
 
     let mut uncached_tasks: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut cached_results: HashMap<String, (CachedPairRecord, bool)> = HashMap::new();
-    let mut prefiltered_pair_ids: HashMap<String, ()> = HashMap::new();
+    let mut prefiltered_pair_statuses: HashMap<String, &'static str> = HashMap::new();
 
     for pair_task in &pair_tasks {
         if cached_results.contains_key(&pair_task.pair_identifier)
             || uncached_tasks.contains_key(&pair_task.pair_identifier)
-            || prefiltered_pair_ids.contains_key(&pair_task.pair_identifier)
+            || prefiltered_pair_statuses.contains_key(&pair_task.pair_identifier)
         {
             continue;
         }
-        if skani_config.prefilter_ani_cutoff > 0.0 {
-            let observed_ani = skani_hits_map
-                .get(&(pair_task.query_hash.clone(), pair_task.reference_hash.clone()))
-                .map(|skani_hit| skani_hit.ani_percent)
-                .unwrap_or(0.0);
-            if observed_ani < skani_config.prefilter_ani_cutoff {
-                prefiltered_pair_ids.insert(pair_task.pair_identifier.clone(), ());
-                continue;
-            }
+        let skani_hit_option =
+            skani_hits_map.get(&(pair_task.query_hash.clone(), pair_task.reference_hash.clone()));
+        if let Some(prefilter_status) = classify_prefilter_status(
+            pair_task.query_hash == pair_task.reference_hash,
+            skani_config.prefilter_ani_cutoff,
+            skani_config.prefilter_af_cutoff,
+            skani_hit_option,
+        ) {
+            prefiltered_pair_statuses.insert(pair_task.pair_identifier.clone(), prefilter_status);
+            continue;
         }
         if use_cache {
             if let Some(cached_record) =
@@ -514,11 +560,15 @@ fn evaluate_pairs(
                         let forward_run = stream_blastn_directional(
                             &staged_first_genome.fasta_path,
                             &staged_second_genome.blastdb_prefix,
+                            &first_genome.quality_control.genome_sha256,
+                            &second_genome.quality_control.genome_sha256,
                             blast_config,
                         )?;
                         let reverse_run = stream_blastn_directional(
                             &staged_second_genome.fasta_path,
                             &staged_first_genome.blastdb_prefix,
+                            &second_genome.quality_control.genome_sha256,
+                            &first_genome.quality_control.genome_sha256,
                             blast_config,
                         )?;
                         let gbdp_metrics = compute_gbdp_distances(
@@ -608,13 +658,16 @@ fn evaluate_pairs(
             let query_qc = &path_to_qc[&pair_task.canonical_query_path];
             let reference_qc = &path_to_qc[&pair_task.canonical_reference_path];
             let skani_hit = skani_hits_map.get(&(pair_task.query_hash, pair_task.reference_hash));
-            if prefiltered_pair_ids.contains_key(&pair_task.pair_identifier) {
+            if let Some(&prefilter_status) = prefiltered_pair_statuses.get(&pair_task.pair_identifier)
+            {
                 output_rows.push(build_prefiltered_row(
                     &pair_task.pair_identifier,
+                    prefilter_status,
                     query_qc,
                     reference_qc,
                     blast_config,
                     skani_hit,
+                    qc_thresholds,
                 ));
             } else {
                 let (ref cached_record, cache_hit) = cached_results[&pair_task.pair_identifier];
@@ -630,6 +683,7 @@ fn evaluate_pairs(
                     cache_hit,
                     elapsed_milliseconds,
                     skani_hit,
+                    qc_thresholds,
                 ));
             }
         }
@@ -642,13 +696,15 @@ fn evaluate_pairs(
         let query_qc = &path_to_qc[&pair_task.canonical_query_path];
         let reference_qc = &path_to_qc[&pair_task.canonical_reference_path];
         let skani_hit = skani_hits_map.get(&(pair_task.query_hash, pair_task.reference_hash));
-        if prefiltered_pair_ids.contains_key(&pair_task.pair_identifier) {
+        if let Some(&prefilter_status) = prefiltered_pair_statuses.get(&pair_task.pair_identifier) {
             output_rows.push(build_prefiltered_row(
                 &pair_task.pair_identifier,
+                prefilter_status,
                 query_qc,
                 reference_qc,
                 blast_config,
                 skani_hit,
+                qc_thresholds,
             ));
         } else {
             let (ref cached_record, cache_hit) = cached_results[&pair_task.pair_identifier];
@@ -659,6 +715,7 @@ fn evaluate_pairs(
                 cache_hit,
                 0,
                 skani_hit,
+                qc_thresholds,
             ));
         }
     }
@@ -678,14 +735,18 @@ fn print_usage() {
         \nCOMMON OPTIONS:\n\
           --manifest <json>              Write run_manifest.json\n\
           --cache-dir <dir>              Cache root (default: 04_results/cache)\n\
+          --hsp-cache-dir <dir>          Optional directional raw HSP cache dir keyed on alignment params only\n\
           --no-cache                     Disable persistent pair & BLASTDB caches\n\
           --jobs <N>                     Concurrent pair workers (default: 1)\n\
           --threads-per-blast <N>        BLAST -num_threads per worker (default: 1)\n\
           --trim-mode <mode>             btop_exact (default) | btop_query_only | interval_proportional | interval_query_only | greedy_drop\n\
           --hsp-len-metric <metric>      mean_span (default) | query_span | aln_len\n\
           --min-hsp-len <bp>             Minimum surviving segment length (default: 1)\n\
+          --min-mean-cov <float>         Mean coverage threshold below which OK pairs emit LOW_COVERAGE_D4_UNRELIABLE (default: 0.05)\n\
+          --min-hsp-total-bp <N>         Optional trimmed HSP bp floor for LOW_COVERAGE_D4_UNRELIABLE (default: 0 = disabled)\n\
           --ani                          Run skani and append skani_ani, skani_af_query, skani_af_ref columns\n\
           --prefilter-ani <float>        Skip BLAST below skani ANI cutoff (default: 0.0 = disabled)\n\
+          --prefilter-af <float>         Skip BLAST below min(skani_af_query, skani_af_ref) cutoff (default: 0.0 = disabled)\n\
           --skani-bin <path>             Explicit path to skani\n\
           --task <blastn>                BLAST task (default: blastn)\n\
           --evalue <val>                 BLAST evalue threshold (default: 10)\n\
@@ -845,6 +906,7 @@ fn run_cli() -> Result<(), String> {
     let mut matrix_metric = "d4".to_string();
     let mut manifest_output_path: Option<PathBuf> = None;
     let mut cache_directory = PathBuf::from("04_results/cache");
+    let mut hsp_cache_directory: Option<PathBuf> = None;
     let mut use_cache = true;
     let mut worker_jobs = 1usize;
 
@@ -860,8 +922,11 @@ fn run_cli() -> Result<(), String> {
     let mut trim_mode = TrimMode::BtopExact;
     let mut length_metric = HspLengthMetric::MeanSpan;
     let mut minimum_hsp_length = 1u64;
+    let mut minimum_mean_coverage = 0.05f64;
+    let mut minimum_hsp_total_bp = 0u64;
     let mut ani_enabled = false;
     let mut prefilter_ani_cutoff = 0.0f64;
+    let mut prefilter_af_cutoff = 0.0f64;
     let mut skani_override: Option<String> = None;
 
     let mut arg_index = 0;
@@ -941,6 +1006,13 @@ fn run_cli() -> Result<(), String> {
                     &mut arg_index,
                     "--cache-dir",
                 )?)
+            }
+            "--hsp-cache-dir" => {
+                hsp_cache_directory = Some(PathBuf::from(read_next_argument(
+                    remaining_args,
+                    &mut arg_index,
+                    "--hsp-cache-dir",
+                )?))
             }
             "--no-cache" => use_cache = false,
             "--jobs" => {
@@ -1034,6 +1106,36 @@ fn run_cli() -> Result<(), String> {
                     return Err("--prefilter-ani must be in [0.0, 100.0]".to_string());
                 }
             }
+            "--prefilter-af" => {
+                prefilter_af_cutoff =
+                    read_next_argument(remaining_args, &mut arg_index, "--prefilter-af")?
+                        .parse()
+                        .map_err(|parse_error| {
+                            format!("Invalid --prefilter-af: {}", parse_error)
+                        })?;
+                if !(0.0..=100.0).contains(&prefilter_af_cutoff) {
+                    return Err("--prefilter-af must be in [0.0, 100.0]".to_string());
+                }
+            }
+            "--min-mean-cov" => {
+                minimum_mean_coverage =
+                    read_next_argument(remaining_args, &mut arg_index, "--min-mean-cov")?
+                        .parse()
+                        .map_err(|parse_error| {
+                            format!("Invalid --min-mean-cov: {}", parse_error)
+                        })?;
+                if !(0.0..=1.0).contains(&minimum_mean_coverage) {
+                    return Err("--min-mean-cov must be in [0.0, 1.0]".to_string());
+                }
+            }
+            "--min-hsp-total-bp" => {
+                minimum_hsp_total_bp =
+                    read_next_argument(remaining_args, &mut arg_index, "--min-hsp-total-bp")?
+                        .parse()
+                        .map_err(|parse_error| {
+                            format!("Invalid --min-hsp-total-bp: {}", parse_error)
+                        })?;
+            }
             "--skani-bin" => {
                 skani_override = Some(read_next_argument(
                     remaining_args,
@@ -1060,7 +1162,8 @@ fn run_cli() -> Result<(), String> {
     let blastn_version = query_binary_version(&blastn_binary);
     let makeblastdb_version = query_binary_version(&makeblastdb_binary);
 
-    let (skani_binary, skani_version) = if ani_enabled || prefilter_ani_cutoff > 0.0 {
+    let skani_active = ani_enabled || prefilter_ani_cutoff > 0.0 || prefilter_af_cutoff > 0.0;
+    let (skani_binary, skani_version) = if skani_active {
         let resolved_skani =
             resolve_tool_binary(skani_override.as_deref(), "SKANI_BIN", "skani")?;
         let version_string = query_skani_version(&resolved_skani);
@@ -1068,11 +1171,16 @@ fn run_cli() -> Result<(), String> {
     } else {
         (None, None)
     };
-    let include_skani_columns = ani_enabled || prefilter_ani_cutoff > 0.0;
+    let include_skani_columns = skani_active;
     let skani_config = SkaniConfig {
         enabled: ani_enabled,
         prefilter_ani_cutoff,
+        prefilter_af_cutoff,
         skani_binary,
+    };
+    let qc_thresholds = QualityControlThresholds {
+        minimum_mean_coverage,
+        minimum_hsp_total_bp,
     };
 
     let blast_config = BlastConfig {
@@ -1089,6 +1197,7 @@ fn run_cli() -> Result<(), String> {
         trim_mode,
         length_metric,
         minimum_hsp_length,
+        hsp_cache_dir: hsp_cache_directory,
     };
 
     let pair_specs: Vec<(PathBuf, PathBuf)> = match subcommand {
@@ -1147,6 +1256,7 @@ fn run_cli() -> Result<(), String> {
         worker_jobs,
         &blast_config,
         &skani_config,
+        &qc_thresholds,
     )?;
     run_timings.total_elapsed_milliseconds = pipeline_timer.elapsed().as_millis();
 
@@ -1167,6 +1277,8 @@ fn run_cli() -> Result<(), String> {
             skani_version.as_deref(),
             ani_enabled,
             prefilter_ani_cutoff,
+            prefilter_af_cutoff,
+            &qc_thresholds,
             &blast_config,
             &genome_list,
             &pair_rows,

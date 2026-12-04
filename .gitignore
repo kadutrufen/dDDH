@@ -25,6 +25,9 @@ work/
 !01_data/ggdc_benchmark/README.md
 !01_data/ggdc_benchmark/benchmark_template.tsv
 !01_data/ggdc_benchmark/pilot_5genomes_ggdc_template.tsv
+!01_data/ggdc_benchmark/milestone2_benchmark_manifest.tsv
+!01_data/ggdc_benchmark/milestone2_unique_genomes.txt
+!01_data/ggdc_benchmark/milestone2_ggdc_template.tsv
 
 # OS, editor, and R/Python scratch files
 *~

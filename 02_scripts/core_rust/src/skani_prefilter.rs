@@ -8,11 +8,50 @@ use std::process::Command;
 
 use crate::fasta_parser::{write_canonical_fasta, GenomeQualityControl};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkaniPairHit {
     pub ani_percent: f64,
     pub aligned_fraction_query: f64,
     pub aligned_fraction_reference: f64,
+}
+
+/// Compute a permissive `skani -s` screen threshold from the requested ANI prefilter cutoff.
+/// When only `--ani` or `--prefilter-af` is active (`prefilter_ani_cutoff == 0.0`), stay permissive at `65.0`.
+pub fn compute_skani_screen_percent(prefilter_ani_cutoff: f64) -> f64 {
+    if prefilter_ani_cutoff > 0.0 {
+        (prefilter_ani_cutoff - 5.0).clamp(50.0, 80.0)
+    } else {
+        65.0
+    }
+}
+
+/// Classify whether a pair should skip BLAST alignment under active `skani` ANI/AF prefilter cutoffs.
+/// Returns `None` when the pair must proceed to BLAST alignment (or cache lookup).
+pub fn classify_prefilter_status(
+    is_self_pair: bool,
+    prefilter_ani_cutoff: f64,
+    prefilter_af_cutoff: f64,
+    skani_hit: Option<&SkaniPairHit>,
+) -> Option<&'static str> {
+    if prefilter_ani_cutoff <= 0.0 && prefilter_af_cutoff <= 0.0 {
+        return None;
+    }
+    let Some(observed_hit) = skani_hit else {
+        if is_self_pair {
+            return None;
+        }
+        return Some("PREFILTERED_NO_SKANI_HIT");
+    };
+    if prefilter_ani_cutoff > 0.0 && observed_hit.ani_percent < prefilter_ani_cutoff {
+        return Some("PREFILTERED_BELOW_ANI_CUTOFF");
+    }
+    let minimum_aligned_fraction = observed_hit
+        .aligned_fraction_query
+        .min(observed_hit.aligned_fraction_reference);
+    if prefilter_af_cutoff > 0.0 && minimum_aligned_fraction < prefilter_af_cutoff {
+        return Some("PREFILTERED_BELOW_AF_CUTOFF");
+    }
+    None
 }
 
 pub fn query_skani_version(skani_binary: &Path) -> String {
@@ -127,11 +166,7 @@ pub fn compute_skani_pairwise(
         }
     }
 
-    let screen_percent = if prefilter_ani_cutoff > 0.0 {
-        (prefilter_ani_cutoff - 5.0).clamp(50.0, 80.0)
-    } else {
-        65.0
-    };
+    let screen_percent = compute_skani_screen_percent(prefilter_ani_cutoff);
 
     let skani_output = Command::new(skani_binary)
         .arg("triangle")
@@ -193,4 +228,69 @@ pub fn compute_skani_pairwise(
     }
 
     Ok(skani_hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_skani_screen_percent_stays_permissive_for_af_only() {
+        assert!((compute_skani_screen_percent(0.0) - 65.0).abs() < 1e-12);
+        assert!((compute_skani_screen_percent(80.0) - 75.0).abs() < 1e-12);
+        assert!((compute_skani_screen_percent(95.0) - 80.0).abs() < 1e-12);
+        assert!((compute_skani_screen_percent(40.0) - 50.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_classify_prefilter_status_transitions() {
+        assert_eq!(classify_prefilter_status(false, 0.0, 0.0, None), None);
+        assert_eq!(classify_prefilter_status(true, 80.0, 10.0, None), None);
+        assert_eq!(
+            classify_prefilter_status(false, 80.0, 0.0, None),
+            Some("PREFILTERED_NO_SKANI_HIT")
+        );
+        assert_eq!(
+            classify_prefilter_status(false, 0.0, 10.0, None),
+            Some("PREFILTERED_NO_SKANI_HIT")
+        );
+
+        let distant_hit = SkaniPairHit {
+            ani_percent: 78.5,
+            aligned_fraction_query: 45.0,
+            aligned_fraction_reference: 42.0,
+        };
+        assert_eq!(
+            classify_prefilter_status(false, 80.0, 10.0, Some(&distant_hit)),
+            Some("PREFILTERED_BELOW_ANI_CUTOFF")
+        );
+
+        let shared_mobile_artifact = SkaniPairHit {
+            ani_percent: 100.0,
+            aligned_fraction_query: 1.35,
+            aligned_fraction_reference: 1.00,
+        };
+        assert_eq!(
+            classify_prefilter_status(false, 80.0, 10.0, Some(&shared_mobile_artifact)),
+            Some("PREFILTERED_BELOW_AF_CUTOFF")
+        );
+        assert_eq!(
+            classify_prefilter_status(false, 0.0, 10.0, Some(&shared_mobile_artifact)),
+            Some("PREFILTERED_BELOW_AF_CUTOFF")
+        );
+        assert_eq!(
+            classify_prefilter_status(false, 80.0, 0.0, Some(&shared_mobile_artifact)),
+            None
+        );
+
+        let valid_hit = SkaniPairHit {
+            ani_percent: 94.2,
+            aligned_fraction_query: 68.0,
+            aligned_fraction_reference: 55.0,
+        };
+        assert_eq!(
+            classify_prefilter_status(false, 80.0, 10.0, Some(&valid_hit)),
+            None
+        );
+    }
 }

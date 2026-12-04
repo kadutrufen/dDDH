@@ -18,6 +18,9 @@ params.dust                    = "no"
 params.soft_masking            = "false"
 params.ani                     = false
 params.prefilter_ani           = 0.0
+params.prefilter_af            = 0.0
+params.min_mean_cov            = 0.05
+params.min_hsp_total_bp        = 0
 params.outdir                  = "${projectDir}/../../04_results/nextflow_run"
 params.cache_dir               = "${projectDir}/../../04_results/cache"
 params.sqlite_path             = "${projectDir}/../../04_results/pair_cache.sqlite"
@@ -77,8 +80,15 @@ process RUN_BATCH_CHUNK {
         ? "\$SCRATCHDIR/dddh_cache"
         : "${params.cache_dir}"
     def ani_flag = params.ani ? "--ani" : ""
-    def prefilter_flag = (params.prefilter_ani as double) > 0.0
+    def prefilter_ani_flag = (params.prefilter_ani as double) > 0.0
         ? "--prefilter-ani ${params.prefilter_ani}"
+        : ""
+    def prefilter_af_flag = (params.prefilter_af as double) > 0.0
+        ? "--prefilter-af ${params.prefilter_af}"
+        : ""
+    def min_mean_cov_flag = "--min-mean-cov ${params.min_mean_cov}"
+    def min_hsp_total_bp_flag = (params.min_hsp_total_bp as long) > 0L
+        ? "--min-hsp-total-bp ${params.min_hsp_total_bp}"
         : ""
     """
     mkdir -p "${cache_root_dir}"
@@ -93,7 +103,8 @@ process RUN_BATCH_CHUNK {
       --evalue "${params.evalue}" \
       --dust "${params.dust}" \
       --soft-masking "${params.soft_masking}" \
-      ${ani_flag} ${prefilter_flag}
+      ${min_mean_cov_flag} ${min_hsp_total_bp_flag} \
+      ${ani_flag} ${prefilter_ani_flag} ${prefilter_af_flag}
     """
 }
 
@@ -143,13 +154,16 @@ process CLUSTER_AND_TREE {
     path "d4_clusters.tsv"
 
     script:
-    def prefilter_fill_flag = (params.prefilter_ani as double) > 0.0
+    def prefilter_active = ((params.prefilter_ani as double) > 0.0) || ((params.prefilter_af as double) > 0.0)
+    def prefilter_fill_flag = prefilter_active
         ? "--prefilter-fill-dist 1.0"
         : ""
     """
     Rscript "${params.r_scripts_dir}/cluster_and_tree.R" \
       --tsv "${all_tsv}" \
       --metric d4 \
+      --min-mean-cov ${params.min_mean_cov} \
+      --low-cov-d4-action mask_to_one \
       --matrix-out d4_matrix.tsv \
       --tree-out fastme_tree.nwk \
       --clusters-out d4_clusters.tsv \

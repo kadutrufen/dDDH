@@ -170,3 +170,39 @@ All experimental engines, prefilters, and calibration updates must be evaluated 
 | **`skani` Prefilter Gate** | Recall on pairs with GGDC Formula 2 dDDH $> 50\%$ | **0 false negatives** (`100%` recall at chosen `skani` ANI cutoff) and $\ge 5\times$ speedup on sparse sets | Lower `skani` prefilter ANI threshold until 0 FN with safety margin |
 | **Fast Engines (`nucmer`, `mmseqs2`)** | $d_4$ MAE vs `blastn` reference and wall-clock speedup | Pareto-documented (e.g., $\ge 5\times$ faster with explicit MAE/LoA envelope) | Keep strictly labeled `EXPERIMENTAL_FAST_APPROX` |
 | **50-Batch Throughput** | Worker scaling, oversubscription, cache race rate | `0` cache corruptions, `0` thread oversubscription (`jobs * threads <= cores`) | Enforce Nextflow `maxForks` + atomic rename |
+
+---
+
+## 8. Biological & Algorithmic Guardrails (`status` vs. `qc_flags`)
+
+Real metagenome-assembled and draft-genome comparisons can exhibit two failure modes even when BLAST alignment executes cleanly:
+1. **Low-coverage $d_4$ instability:** Distant genomes sharing only ~0.4–4% conserved rRNA/tRNA/housekeeping sequence yield artificially low $d_4$ values ($d_4 = 1 - I / H$ over tiny $H$) despite $d_0 > 0.93$, causing naive $d_4$ clustering to merge cross-phylum genomes.
+2. **High-ANI / low-AF mobile-element artifacts:** Unrelated genomes sharing a single ~20–30 kb mobile element or contig can yield `skani_ani >= 95%` over only `~1%` aligned fraction (`min(skani_af_query, skani_af_ref) < 10%`).
+
+To surface these without ever mutating raw pairwise `d0`, `d4`, or `d6` distances:
+
+### 8.1 Execution `status` vs. Biological `qc_flags`
+- `status` strictly records execution/prefilter state:
+  - `OK` — reciprocal `blastn` + greedy-with-trimming completed (or served from verified `OK` cache).
+  - `PREFILTERED_NO_SKANI_HIT` — non-self pair returned no hit from `skani` under active prefiltering (`--prefilter-ani > 0` or `--prefilter-af > 0`); BLAST skipped, distance fields emitted as `NA`.
+  - `PREFILTERED_BELOW_ANI_CUTOFF` — `skani_ani < --prefilter-ani`; BLAST skipped, distance fields emitted as `NA`.
+  - `PREFILTERED_BELOW_AF_CUTOFF` — `min(skani_af_query, skani_af_ref) < --prefilter-af`; BLAST skipped, distance fields emitted as `NA`.
+  - `FAILED` — alignment or QC error (never cached).
+- `qc_flags` records sorted semicolon-delimited diagnostic flags (or `NONE` when clean) across TSV outputs, `run_manifest.json` (`summary.qc_flag_counts`), SQLite (`pair_distances.qc_flags`), Parquet, and `calibrate_dddh.R`:
+  - `LOW_COVERAGE_D4_UNRELIABLE`: `status == "OK"` and (`mean_cov < --min-mean-cov` [default `0.05`] or (`--min-hsp-total-bp > 0` and `hsp_len_sum < --min-hsp-total-bp`)).
+  - `SKANI_HIGH_ANI_LOW_AF`: `skani_ani >= 95.0` and `min(skani_af_query, skani_af_ref) < 10.0`.
+  - `DELTA_GC_GT_1PCT`: `delta_gc > 1.0`.
+  - `SIZE_ASYMMETRY_GT_2X`: `max(len_query, len_ref) / min(len_query, len_ref) > 2.0`.
+
+### 8.2 `skani` 2D `(ANI, AF)` Prefiltering (`--prefilter-af`)
+- `--prefilter-ani <float>` (`[0.0, 100.0]`, default `0.0`) and `--prefilter-af <float>` (`[0.0, 100.0]`, default `0.0`, evaluated on `min(skani_af_query, skani_af_ref)`).
+- When either cutoff is positive, `skani` uses `screen = clamp(prefilter_ani - 5.0, 50.0, 80.0)` when `prefilter_ani > 0.0` or `65.0` when only `--prefilter-af` is set.
+- Prefiltered rows are never written to the BLAST JSON pair cache, never overwrite existing `OK` rows in `pair_cache.sqlite`, and emit `NA` predictions in `calibrate_dddh.R` while preserving `skani_*`, `delta_gc`, and `qc_flags`.
+- `validate_benchmark.R` Stage C evaluates a 2D `(ANI, AF)` prefilter recall grid against GGDC Formula 2 dDDH > 50% pairs.
+
+### 8.3 Downstream Clustering & Tree Guardrails (`cluster_and_tree.R`)
+- `--min-mean-cov <float>` (default `0.05`) and `--low-cov-d4-action <mode>`:
+  - Defaults to `mask_to_one` when `--metric d4` (and `warn_only` for `d0`/`d6`).
+  - `mask_to_one` replaces off-diagonal finite entries where `mean_cov < min_mean_cov` or `qc_flags` contains `LOW_COVERAGE_D4_UNRELIABLE` with `1.0` strictly inside the clustering/FastME matrix, leaving raw TSV values unaltered and logging the exact masked unordered pair count.
+  - `warn_only` logs a diagnostic warning and clusters on raw values; `error` aborts.
+- `--clamp-negative-branches` (default `FALSE`): `cluster_and_tree.R` always warns whenever `ape::fastme.bal` / `ape::nj` produces negative edge lengths; setting `--clamp-negative-branches TRUE` clamps negative branch lengths to `0.0` in the emitted Newick tree.

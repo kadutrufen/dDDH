@@ -212,7 +212,7 @@ if ("dddh_f2_pct" %in% names(joined_table) &&
   }
 }
 
-# Stage C: Optional skani prefilter recall sweep (0 FN for GGDC dDDH > 50%)
+# Stage C: Optional 2D (ANI, AF) skani prefilter recall sweep (0 FN for GGDC dDDH > 50%)
 stage_c_summary <- list(available = FALSE)
 merged_skani_table <- NULL
 if (!is.null(cli_options$`skani-tsv`) &&
@@ -220,31 +220,70 @@ if (!is.null(cli_options$`skani-tsv`) &&
     "ggdc_dddh_f2" %in% names(joined_table)) {
   skani_table <- fread(cli_options$`skani-tsv`)
   skani_table[, .pair_key := build_canonical_pair_key(query_label, ref_label)]
+  skani_select_cols <- intersect(
+    c(".pair_key", "skani_ani", "skani_af_query", "skani_af_ref"),
+    names(skani_table)
+  )
+  cleaned_joined <- copy(joined_table)
+  drop_cols <- intersect(c("skani_ani", "skani_af_query", "skani_af_ref"), names(cleaned_joined))
+  if (length(drop_cols) > 0L) {
+    cleaned_joined[, (drop_cols) := NULL]
+  }
   merged_skani_table <- merge(
-    joined_table,
-    skani_table[, .(.pair_key, skani_ani)],
+    cleaned_joined,
+    skani_table[, ..skani_select_cols],
     by = ".pair_key"
   )
 } else if ("skani_ani" %in% names(joined_table) && "ggdc_dddh_f2" %in% names(joined_table)) {
   merged_skani_table <- joined_table
 }
+
 if (!is.null(merged_skani_table) && nrow(merged_skani_table) > 0L) {
   stage_c_summary$available <- TRUE
-  candidate_cutoffs <- c(70, 75, 78, 80, 82, 85, 88, 90)
+  candidate_ani_cutoffs <- c(75, 78, 80, 82, 85)
+  has_af_columns <- all(c("skani_af_query", "skani_af_ref") %in% names(merged_skani_table)) &&
+    any(is.finite(merged_skani_table$skani_af_query) & is.finite(merged_skani_table$skani_af_ref))
+  candidate_af_cutoffs <- if (has_af_columns) c(0, 5, 10, 15, 20) else c(0)
+  observed_min_af <- if (has_af_columns) {
+    pmin(as.numeric(merged_skani_table$skani_af_query), as.numeric(merged_skani_table$skani_af_ref))
+  } else {
+    rep(NA_real_, nrow(merged_skani_table))
+  }
+
   positive_gt50_mask <- is.finite(merged_skani_table$ggdc_dddh_f2) &
     merged_skani_table$ggdc_dddh_f2 > 50.0
-  stage_c_summary$cutoff_sweep <- lapply(candidate_cutoffs, function(ani_cutoff) {
-    retained_mask <- is.finite(merged_skani_table$skani_ani) &
-      merged_skani_table$skani_ani >= ani_cutoff
-    false_negative_count <- sum(positive_gt50_mask & !retained_mask)
-    list(
-      skani_ani_cutoff = ani_cutoff,
-      n_total = nrow(merged_skani_table),
-      n_ggdc_gt50 = sum(positive_gt50_mask),
-      false_negatives_gt50 = false_negative_count,
-      fraction_filtered_out = mean(!retained_mask)
-    )
-  })
+  positive_gt50_count <- sum(positive_gt50_mask)
+  total_eval_count <- nrow(merged_skani_table)
+
+  grid_entries <- list()
+  for (ani_cutoff in candidate_ani_cutoffs) {
+    for (af_cutoff in candidate_af_cutoffs) {
+      retained_mask <- is.finite(merged_skani_table$skani_ani) &
+        merged_skani_table$skani_ani >= ani_cutoff
+      if (af_cutoff > 0) {
+        retained_mask <- retained_mask & is.finite(observed_min_af) & observed_min_af >= af_cutoff
+      }
+      false_negative_count <- sum(positive_gt50_mask & !retained_mask)
+      recall_gt50 <- if (positive_gt50_count > 0L) {
+        (positive_gt50_count - false_negative_count) / positive_gt50_count
+      } else {
+        NA_real_
+      }
+      grid_entries[[length(grid_entries) + 1L]] <- list(
+        skani_ani_cutoff = ani_cutoff,
+        skani_af_cutoff = af_cutoff,
+        n_total = total_eval_count,
+        n_ggdc_gt50 = positive_gt50_count,
+        false_negatives_gt50 = false_negative_count,
+        recall_gt50 = recall_gt50,
+        pct_pairs_skipped = 100.0 * mean(!retained_mask),
+        fraction_filtered_out = mean(!retained_mask)
+      )
+    }
+  }
+  stage_c_summary$af_available <- has_af_columns
+  stage_c_summary$grid_2d <- grid_entries
+  stage_c_summary$cutoff_sweep <- Filter(function(grid_row) grid_row$skani_af_cutoff == 0, grid_entries)
 }
 
 validation_summary <- list(
@@ -384,6 +423,29 @@ if (stage_b_summary$available) {
     report_lines,
     "- *Not evaluated (no calibrated predictions supplied; Stage A evaluated independently).*"
   )
+}
+
+if (stage_c_summary$available && length(stage_c_summary$grid_2d) > 0L) {
+  report_lines <- c(
+    report_lines,
+    "",
+    "## Stage C — `skani` 2D `(ANI, AF)` Prefilter Recall Sweep (`GGDC dDDH > 50%`)",
+    "",
+    "| ANI Cutoff | Min AF Cutoff | Total Pairs | Pairs dDDH > 50% | False Negatives | Recall (>50%) | Pairs Skipped (%) |",
+    "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+  )
+  for (grid_row in stage_c_summary$grid_2d) {
+    report_lines <- c(report_lines, sprintf(
+      "| %.1f%% | %.1f%% | %d | %d | %d | %s | %.2f%% |",
+      grid_row$skani_ani_cutoff,
+      grid_row$skani_af_cutoff,
+      grid_row$n_total,
+      grid_row$n_ggdc_gt50,
+      grid_row$false_negatives_gt50,
+      if (is.finite(grid_row$recall_gt50)) sprintf("%.2f%%", 100.0 * grid_row$recall_gt50) else "NA",
+      grid_row$pct_pairs_skipped
+    ))
+  }
 }
 
 writeLines(report_lines, file.path(cli_options$`out-dir`, "validation_report.md"))

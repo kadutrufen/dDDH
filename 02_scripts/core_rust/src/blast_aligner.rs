@@ -1,8 +1,8 @@
 //! Reciprocal BLAST+ alignment engine, atomic BLASTDB staging, and streaming HSP pipe.
 
 use std::env;
-use std::fs;
-use std::io::{BufRead, BufReader};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,12 +34,14 @@ pub struct BlastConfig {
     pub trim_mode: TrimMode,
     pub length_metric: HspLengthMetric,
     pub minimum_hsp_length: u64,
+    pub hsp_cache_dir: Option<PathBuf>,
 }
 
 impl BlastConfig {
-    pub fn parameter_string(&self) -> String {
+    /// Alignment-only parameter string excluding post-BLAST overlap trimming and length metrics.
+    pub fn alignment_parameter_string(&self) -> String {
         format!(
-            "engine=blastn;task={};evalue={};word_size={};dust={};soft_masking={};max_target_seqs={};extra={};trim_mode={};len_metric={};min_hsp_len={}",
+            "engine=blastn;task={};evalue={};word_size={};dust={};soft_masking={};max_target_seqs={};extra={}",
             self.task,
             self.expect_value,
             self.word_size
@@ -48,7 +50,18 @@ impl BlastConfig {
             self.dust_filter,
             self.soft_masking,
             self.max_target_seqs,
-            self.extra_args.join(","),
+            self.extra_args.join(",")
+        )
+    }
+
+    pub fn alignment_parameter_hash(&self) -> String {
+        sha256_str(&self.alignment_parameter_string())
+    }
+
+    pub fn parameter_string(&self) -> String {
+        format!(
+            "{};trim_mode={};len_metric={};min_hsp_len={}",
+            self.alignment_parameter_string(),
             self.trim_mode.as_str(),
             self.length_metric.as_str(),
             self.minimum_hsp_length
@@ -225,12 +238,97 @@ pub struct DirectionalRunTiming {
     pub hsp_trim_milliseconds: u128,
 }
 
-/// Stream `blastn` tabular+btop output directly from stdout into greedy-with-trimming (zero raw BLAST files on disk).
+/// Stream `blastn` tabular+btop output directly from stdout (or replay raw cached HSPs when
+/// `--hsp-cache-dir` is enabled) into greedy-with-trimming.
 pub fn stream_blastn_directional(
     query_fasta_path: &Path,
     subject_db_prefix: &Path,
+    query_genome_hash: &str,
+    subject_genome_hash: &str,
     blast_config: &BlastConfig,
 ) -> Result<DirectionalRunTiming, String> {
+    let hsp_cache_target: Option<PathBuf> = blast_config.hsp_cache_dir.as_ref().map(|cache_root| {
+        let alignment_hash = blast_config.alignment_parameter_hash();
+        let directional_key = sha256_str(&format!(
+            "{}->{}:{}",
+            query_genome_hash, subject_genome_hash, alignment_hash
+        ));
+        let bucket_prefix = &directional_key[..2.min(directional_key.len())];
+        cache_root
+            .join(bucket_prefix)
+            .join(format!("{}.hsps.tsv", directional_key))
+    });
+
+    if let Some(ref cache_file_path) = hsp_cache_target {
+        if cache_file_path.is_file() {
+            let cached_file = File::open(cache_file_path).map_err(|io_error| {
+                format!(
+                    "Failed opening cached HSP file {}: {}",
+                    cache_file_path.display(),
+                    io_error
+                )
+            })?;
+            let buffered_reader = BufReader::with_capacity(256 * 1024, cached_file);
+            let mut hsp_records: Vec<HspRecord> = Vec::new();
+            for line_result in buffered_reader.lines() {
+                let tabular_line = line_result.map_err(|io_error| {
+                    format!(
+                        "Failed reading cached HSP file {}: {}",
+                        cache_file_path.display(),
+                        io_error
+                    )
+                })?;
+                if tabular_line.trim().is_empty() || tabular_line.starts_with('#') {
+                    continue;
+                }
+                hsp_records.push(HspRecord::parse_tabular_line(&tabular_line)?);
+            }
+            let trim_timer = Instant::now();
+            let directional_stats = resolve_overlaps(
+                &hsp_records,
+                blast_config.trim_mode,
+                blast_config.length_metric,
+                blast_config.minimum_hsp_length,
+            )?;
+            let hsp_trim_milliseconds = trim_timer.elapsed().as_millis();
+            return Ok(DirectionalRunTiming {
+                stats: directional_stats,
+                blastn_stream_milliseconds: 0,
+                hsp_trim_milliseconds,
+            });
+        }
+    }
+
+    let mut temp_hsp_writer: Option<(PathBuf, BufWriter<File>)> = None;
+    if let Some(ref cache_file_path) = hsp_cache_target {
+        if let Some(parent_directory) = cache_file_path.parent() {
+            fs::create_dir_all(parent_directory).map_err(|io_error| {
+                format!(
+                    "Failed creating HSP cache dir {}: {}",
+                    parent_directory.display(),
+                    io_error
+                )
+            })?;
+        }
+        let sequence_id = TEMP_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temp_hsp_path = cache_file_path.with_extension(format!(
+            "hsps.tmp.{}_{}",
+            std::process::id(),
+            sequence_id
+        ));
+        let temp_file = File::create(&temp_hsp_path).map_err(|io_error| {
+            format!(
+                "Failed creating temp HSP cache file {}: {}",
+                temp_hsp_path.display(),
+                io_error
+            )
+        })?;
+        temp_hsp_writer = Some((
+            temp_hsp_path,
+            BufWriter::with_capacity(256 * 1024, temp_file),
+        ));
+    }
+
     let blast_timer = Instant::now();
     let mut blast_command = Command::new(&blast_config.blastn_binary);
     blast_command
@@ -283,6 +381,12 @@ pub fn stream_blastn_directional(
                 if tabular_line.trim().is_empty() || tabular_line.starts_with('#') {
                     continue;
                 }
+                if let Some((_, ref mut writer_handle)) = temp_hsp_writer {
+                    if let Err(io_error) = writeln!(writer_handle, "{}", tabular_line) {
+                        parse_error = Some(format!("Failed writing temp HSP cache: {}", io_error));
+                        break;
+                    }
+                }
                 match HspRecord::parse_tabular_line(&tabular_line) {
                     Ok(hsp_record) => hsp_records.push(hsp_record),
                     Err(line_error) => {
@@ -303,14 +407,40 @@ pub fn stream_blastn_directional(
         .map_err(|io_error| format!("Failed waiting for blastn process: {}", io_error))?;
 
     if let Some(error_message) = parse_error {
+        if let Some((temp_hsp_path, _)) = temp_hsp_writer.take() {
+            let _remove_result = fs::remove_file(&temp_hsp_path);
+        }
         return Err(error_message);
     }
     if !process_output.status.success() {
+        if let Some((temp_hsp_path, _)) = temp_hsp_writer.take() {
+            let _remove_result = fs::remove_file(&temp_hsp_path);
+        }
         return Err(format!(
             "blastn exited with status {:?}: {}",
             process_output.status.code(),
             String::from_utf8_lossy(&process_output.stderr).trim()
         ));
+    }
+
+    if let (Some(ref cache_file_path), Some((temp_hsp_path, mut writer_handle))) =
+        (&hsp_cache_target, temp_hsp_writer.take())
+    {
+        if let Err(io_error) = writer_handle.flush() {
+            let _remove_result = fs::remove_file(&temp_hsp_path);
+            return Err(format!("Failed flushing temp HSP cache: {}", io_error));
+        }
+        drop(writer_handle);
+        if fs::rename(&temp_hsp_path, cache_file_path).is_err() && !cache_file_path.is_file() {
+            let _remove_result = fs::remove_file(&temp_hsp_path);
+            return Err(format!(
+                "Failed committing HSP cache file {}",
+                cache_file_path.display()
+            ));
+        }
+        if temp_hsp_path.exists() {
+            let _remove_result = fs::remove_file(&temp_hsp_path);
+        }
     }
 
     let blastn_stream_milliseconds = blast_timer.elapsed().as_millis();
@@ -328,4 +458,53 @@ pub fn stream_blastn_directional(
         blastn_stream_milliseconds,
         hsp_trim_milliseconds,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_blast_config() -> BlastConfig {
+        BlastConfig {
+            blastn_binary: PathBuf::from("blastn"),
+            makeblastdb_binary: PathBuf::from("makeblastdb"),
+            task: "blastn".to_string(),
+            expect_value: "10".to_string(),
+            word_size: None,
+            dust_filter: "no".to_string(),
+            soft_masking: "false".to_string(),
+            max_target_seqs: 100_000,
+            threads_per_blast: 1,
+            extra_args: Vec::new(),
+            trim_mode: TrimMode::BtopExact,
+            length_metric: HspLengthMetric::MeanSpan,
+            minimum_hsp_length: 1,
+            hsp_cache_dir: None,
+        }
+    }
+
+    #[test]
+    fn test_alignment_parameter_hash_invariant_across_trim_and_metric() {
+        let baseline_config = sample_blast_config();
+        let mut alt_trim_config = sample_blast_config();
+        alt_trim_config.trim_mode = TrimMode::IntervalProportional;
+        alt_trim_config.length_metric = HspLengthMetric::AlignmentLength;
+        alt_trim_config.minimum_hsp_length = 25;
+
+        assert_eq!(
+            baseline_config.alignment_parameter_hash(),
+            alt_trim_config.alignment_parameter_hash()
+        );
+        assert_ne!(
+            baseline_config.parameter_hash(),
+            alt_trim_config.parameter_hash()
+        );
+
+        let mut alt_word_config = sample_blast_config();
+        alt_word_config.word_size = Some(38);
+        assert_ne!(
+            baseline_config.alignment_parameter_hash(),
+            alt_word_config.alignment_parameter_hash()
+        );
+    }
 }

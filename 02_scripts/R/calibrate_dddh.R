@@ -171,8 +171,13 @@ if (is.null(cli_options$`local-tsv`) || !file.exists(cli_options$`local-tsv`)) {
 }
 
 local_pair_table <- fread(cli_options$`local-tsv`)
+if (!"status" %in% names(local_pair_table)) local_pair_table[, status := "OK"]
+local_pair_table[is.na(status) | !nzchar(trimws(status)), status := "OK"]
+if (!"qc_flags" %in% names(local_pair_table)) local_pair_table[, qc_flags := "NONE"]
+local_pair_table[is.na(qc_flags) | !nzchar(trimws(qc_flags)), qc_flags := "NONE"]
 
 if (cli_options$mode == "stub-check") {
+  is_prefiltered_row <- grepl("^PREFILTERED_", local_pair_table$status)
   local_pair_table[, `:=`(
     dddh_f1_pct = NA_real_,
     dddh_f2_pct = NA_real_,
@@ -182,7 +187,13 @@ if (cli_options$mode == "stub-check") {
     species_same_70 = NA,
     subspecies_same_79 = NA,
     delta_gc_gt1pct_flag = delta_gc > 1.0,
-    calibration_status = "UNVERIFIED_STUB_AWAITING_BENCHMARK"
+    low_cov_d4_unreliable_flag = grepl("LOW_COVERAGE_D4_UNRELIABLE", qc_flags, fixed = TRUE),
+    skani_high_ani_low_af_flag = grepl("SKANI_HIGH_ANI_LOW_AF", qc_flags, fixed = TRUE),
+    calibration_status = ifelse(
+      is_prefiltered_row,
+      status,
+      "UNVERIFIED_STUB_AWAITING_BENCHMARK"
+    )
   )]
   if (!is.null(cli_options$`out-tsv`)) {
     dir.create(dirname(cli_options$`out-tsv`), recursive = TRUE, showWarnings = FALSE)
@@ -223,6 +234,9 @@ if (cli_options$mode == "stub-check") {
     )
   }
 
+  if ("status" %in% names(merged_table)) {
+    merged_table <- merged_table[is.na(status) | status == "OK"]
+  }
   if (nrow(merged_table) < 5L) {
     stop(sprintf(
       "Only %d matched pairs between local and benchmark tables; need >= 5 to fit GLM.",
@@ -296,9 +310,10 @@ if (cli_options$mode == "stub-check") {
   }
 
   model_bundle <- readRDS(cli_options$`model-rds`)
-  valid_d0_mask <- is.finite(local_pair_table$d0)
-  valid_d4_mask <- is.finite(local_pair_table$d4)
-  valid_d6_mask <- is.finite(local_pair_table$d6)
+  is_prefiltered_row <- grepl("^PREFILTERED_", local_pair_table$status)
+  valid_d0_mask <- !is_prefiltered_row & is.finite(local_pair_table$d0)
+  valid_d4_mask <- !is_prefiltered_row & is.finite(local_pair_table$d4)
+  valid_d6_mask <- !is_prefiltered_row & is.finite(local_pair_table$d6)
 
   formula_one_est <- rep(NA_real_, nrow(local_pair_table))
   if (!is.null(model_bundle$formulas$formula_one) && any(valid_d0_mask)) {
@@ -338,10 +353,16 @@ if (cli_options$mode == "stub-check") {
     species_same_70 = ifelse(is.finite(formula_two_est), formula_two_est >= 70.0, NA),
     subspecies_same_79 = ifelse(is.finite(formula_two_est), formula_two_est >= 79.0, NA),
     delta_gc_gt1pct_flag = delta_gc > 1.0,
+    low_cov_d4_unreliable_flag = grepl("LOW_COVERAGE_D4_UNRELIABLE", qc_flags, fixed = TRUE),
+    skani_high_ani_low_af_flag = grepl("SKANI_HIGH_ANI_LOW_AF", qc_flags, fixed = TRUE),
     calibration_status = ifelse(
-      is.finite(formula_two_est),
-      model_bundle$calibration_status,
-      "PREFILTERED_NA"
+      is_prefiltered_row,
+      status,
+      ifelse(
+        is.finite(formula_two_est),
+        model_bundle$calibration_status,
+        "PREFILTERED_NA"
+      )
     )
   )]
 
