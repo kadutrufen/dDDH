@@ -12,6 +12,8 @@ EXTERNAL_HSP_CACHE_DIR=""
 OVERVIEW_OUT_TSV=""
 SUMMARY_OUT_TSV=""
 STRATUM_OUT_TSV=""
+SELECTED_PROFILES_CSV="all"
+REUSE_EXISTING_PROFILES=0
 WORKER_JOBS=10
 ALLOW_LARGE_ALL_VS_ALL=0
 
@@ -32,6 +34,14 @@ while [[ $# -gt 0 ]]; do
     --hsp-cache-dir)
       EXTERNAL_HSP_CACHE_DIR="$2"
       shift 2
+      ;;
+    --profiles)
+      SELECTED_PROFILES_CSV="$2"
+      shift 2
+      ;;
+    --reuse-existing-profiles)
+      REUSE_EXISTING_PROFILES=1
+      shift
       ;;
     --overview-out)
       OVERVIEW_OUT_TSV="$2"
@@ -54,7 +64,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     *)
-      echo "Unknown option: $1 (supported: --manifest-in <tsv> | --inputs <dir> --out-dir <dir> --jobs <N> [--hsp-cache-dir <dir>] [--overview-out <tsv>] [--summary-out <tsv>] [--stratum-out <tsv>])" >&2
+      echo "Unknown option: $1 (supported: --manifest-in <tsv> | --inputs <dir> --out-dir <dir> --jobs <N> [--hsp-cache-dir <dir>] [--profiles <csv>] [--reuse-existing-profiles] [--overview-out <tsv>] [--summary-out <tsv>] [--stratum-out <tsv>])" >&2
       exit 1
       ;;
   esac
@@ -66,6 +76,7 @@ OVERVIEW_OUT_TSV="${OVERVIEW_OUT_TSV:-${OUTPUT_DIR}/parameter_sensitivity_overvi
 SUMMARY_OUT_TSV="${SUMMARY_OUT_TSV:-${OUTPUT_DIR}/parameter_sensitivity_summary.tsv}"
 STRATUM_OUT_TSV="${STRATUM_OUT_TSV:-${OUTPUT_DIR}/parameter_sensitivity_by_stratum.tsv}"
 SWEEP_TMP_DIR="${OUTPUT_DIR}/sweep_runs"
+PROFILES_DIR="${OUTPUT_DIR}/sweep_profiles"
 HSP_CACHE_DIR="${EXTERNAL_HSP_CACHE_DIR:-${SWEEP_TMP_DIR}/hsp_cache}"
 
 if [[ -n "${MANIFEST_INPUT}" ]]; then
@@ -86,7 +97,7 @@ else
   fi
 fi
 
-mkdir -p "${OUTPUT_DIR}" "${SWEEP_TMP_DIR}" "$(dirname "${OVERVIEW_OUT_TSV}")" "$(dirname "${SUMMARY_OUT_TSV}")"
+mkdir -p "${OUTPUT_DIR}" "${PROFILES_DIR}" "${SWEEP_TMP_DIR}" "$(dirname "${OVERVIEW_OUT_TSV}")" "$(dirname "${SUMMARY_OUT_TSV}")" "$(dirname "${STRATUM_OUT_TSV}")"
 
 DDDH_BIN="$(command -v dddh-core 2>/dev/null || echo "${REPO_ROOT}/02_scripts/core_rust/target/release/dddh-core")"
 if [[ ! -x "${DDDH_BIN}" ]]; then
@@ -94,11 +105,30 @@ if [[ ! -x "${DDDH_BIN}" ]]; then
   exit 1
 fi
 
+should_run_profile() {
+  local target_profile="$1"
+  if [[ "${SELECTED_PROFILES_CSV}" == "all" ]]; then
+    return 0
+  fi
+  local normalized_list=",${SELECTED_PROFILES_CSV// /},"
+  if [[ "${normalized_list}" == *",${target_profile},"* ]]; then
+    return 0
+  fi
+  return 1
+}
+
 run_sweep_profile() {
   local profile_name="$1"
   shift
-  local profile_tsv="${SWEEP_TMP_DIR}/${profile_name}.tsv"
-  local profile_manifest="${SWEEP_TMP_DIR}/${profile_name}.manifest.json"
+  if ! should_run_profile "${profile_name}"; then
+    return 0
+  fi
+  local profile_tsv="${PROFILES_DIR}/${profile_name}.tsv"
+  local profile_manifest="${PROFILES_DIR}/${profile_name}.manifest.json"
+  if [[ "${REUSE_EXISTING_PROFILES}" -eq 1 && -s "${profile_tsv}" && -s "${profile_manifest}" ]]; then
+    echo "[sweep] Reusing existing profile '${profile_name}' (${profile_tsv})"
+    return 0
+  fi
   echo "[sweep] Running profile '${profile_name}'..."
   if [[ -n "${MANIFEST_INPUT}" ]]; then
     "${DDDH_BIN}" batch \
@@ -133,8 +163,14 @@ trap cleanup_hsp_cache EXIT
 run_sweep_profile "baseline" \
   --dust no --soft-masking false --trim-mode btop_exact --hsp-len-metric mean_span
 
+run_sweep_profile "word_size_28" \
+  --word-size 28 --dust no --soft-masking false --trim-mode btop_exact --hsp-len-metric mean_span
+
 run_sweep_profile "word_size_38" \
   --word-size 38 --dust no --soft-masking false --trim-mode btop_exact --hsp-len-metric mean_span
+
+run_sweep_profile "word_size_46" \
+  --word-size 46 --dust no --soft-masking false --trim-mode btop_exact --hsp-len-metric mean_span
 
 run_sweep_profile "dust_soft_20_64_1" \
   --dust "20 64 1" --soft-masking true --trim-mode btop_exact --hsp-len-metric mean_span
@@ -154,14 +190,14 @@ run_sweep_profile "len_metric_query_span" \
 run_sweep_profile "len_metric_aln_len" \
   --dust no --soft-masking false --trim-mode btop_exact --hsp-len-metric aln_len
 
-Rscript - "${SWEEP_TMP_DIR}" "${SUMMARY_OUT_TSV}" "${OVERVIEW_OUT_TSV}" "${MANIFEST_INPUT}" "${STRATUM_OUT_TSV}" <<'RSCRIPT'
+Rscript - "${PROFILES_DIR}" "${SUMMARY_OUT_TSV}" "${OVERVIEW_OUT_TSV}" "${MANIFEST_INPUT}" "${STRATUM_OUT_TSV}" <<'RSCRIPT'
 suppressPackageStartupMessages({
   library(data.table)
   library(jsonlite)
 })
 
 cli_args <- commandArgs(trailingOnly = TRUE)
-sweep_dir <- cli_args[1]
+profiles_dir <- cli_args[1]
 summary_tsv_path <- cli_args[2]
 overview_tsv_path <- cli_args[3]
 manifest_input_path <- cli_args[4]
@@ -191,9 +227,11 @@ if (nzchar(manifest_input_path) && file.exists(manifest_input_path)) {
   }
 }
 
-profile_names <- c(
+canonical_profile_names <- c(
   "baseline",
+  "word_size_28",
   "word_size_38",
+  "word_size_46",
   "dust_soft_20_64_1",
   "word_size_38_dust_soft",
   "trim_btop_query_only",
@@ -202,7 +240,17 @@ profile_names <- c(
   "len_metric_aln_len"
 )
 
-baseline_table <- fread(file.path(sweep_dir, "baseline.tsv"))
+profile_exists <- vapply(canonical_profile_names, function(candidate_name) {
+  file.exists(file.path(profiles_dir, paste0(candidate_name, ".tsv"))) &&
+    file.exists(file.path(profiles_dir, paste0(candidate_name, ".manifest.json")))
+}, logical(1))
+profile_names <- canonical_profile_names[profile_exists]
+
+if (!"baseline" %in% profile_names) {
+  stop(sprintf("Missing baseline.tsv and baseline.manifest.json in %s", profiles_dir))
+}
+
+baseline_table <- fread(file.path(profiles_dir, "baseline.tsv"))
 baseline_subset <- baseline_table[, .(
   pair_id,
   query_label,
@@ -225,8 +273,8 @@ overview_rows <- list()
 stratum_rows <- list()
 
 for (profile_name in profile_names) {
-  profile_table <- fread(file.path(sweep_dir, paste0(profile_name, ".tsv")))
-  manifest_obj <- fromJSON(file.path(sweep_dir, paste0(profile_name, ".manifest.json")))
+  profile_table <- fread(file.path(profiles_dir, paste0(profile_name, ".tsv")))
+  manifest_obj <- fromJSON(file.path(profiles_dir, paste0(profile_name, ".manifest.json")))
 
   merged_profile <- merge(
     baseline_subset,

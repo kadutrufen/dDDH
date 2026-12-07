@@ -467,7 +467,7 @@ Rscript "${REPO_ROOT}/02_scripts/R/cache_store.R" \
   --sqlite "${OUTPUT_DIR}/pair_cache.sqlite" \
   --parquet-out "${OUTPUT_DIR}/all_vs_all_post_prefilter.parquet"
 
-echo "[8/8] Verifying SQLite cache guardrails, low-cov masking, & Stage C 2D grid..."
+echo "[8/9] Verifying SQLite cache guardrails, low-cov masking, & Stage C 2D grid..."
 Rscript - "${OUTPUT_DIR}" <<'RSCRIPT'
 library(DBI)
 library(RSQLite)
@@ -507,6 +507,172 @@ stopifnot(nrow(validation_summary$stage_c_skani_prefilter$grid_2d) == 25L)
 cat(sprintf(
   "      SQLite rows=%d (OK preserved=%d, qc_flags=%d, skani_ani=%d) | low-cov masking verified | Stage C 2D grid verified (%d cells)\n",
   pair_count, ok_count, qc_col_count, skani_count, nrow(validation_summary$stage_c_skani_prefilter$grid_2d)
+))
+RSCRIPT
+
+echo "[9/9] Exercising GGDC 3.0 bundler, CSV ingester, Pareto scorer, & --supplement-genome-dir..."
+GGDC_BUNDLES_DIR="${OUTPUT_DIR}/ggdc_bundles_test"
+Rscript "${REPO_ROOT}/02_scripts/R/prepare_ggdc_submissions.R" \
+  --manifest-in "${OUTPUT_DIR}/batch_manifest.tsv" \
+  --out-dir "${GGDC_BUNDLES_DIR}"
+
+SWEEP_MINI_MANIFEST="${OUTPUT_DIR}/sweep_mini_manifest.tsv"
+FASTA_GUARDRAIL_ISLAND="${GUARDRAIL_DIR}/synthetic_low_cov_shared_island.fna"
+printf "fasta_a\tfasta_b\tstratum\n%s\t%s\tS1_subspecies_high_ani\n%s\t%s\tS2_species_boundary\n%s\t%s\tS3_intragenus_distinct\n%s\t%s\tS4_stress_artifact_distant\n%s\t%s\tS3_intragenus_distinct\n%s\t%s\tS4_stress_artifact_distant\n" \
+  "${FASTA_REFERENCE}" "${FASTA_REORDERED}" \
+  "${FASTA_REFERENCE}" "${FASTA_REPEATS}" \
+  "${FASTA_REFERENCE}" "${FASTA_DIVERGED}" \
+  "${FASTA_REFERENCE}" "${FASTA_GUARDRAIL_ISLAND}" \
+  "${FASTA_REPEATS}" "${FASTA_DIVERGED}" \
+  "${FASTA_REPEATS}" "${FASTA_GUARDRAIL_ISLAND}" > "${SWEEP_MINI_MANIFEST}"
+
+SWEEP_MINI_DIR="${OUTPUT_DIR}/sweep_mini_out"
+bash "${REPO_ROOT}/02_scripts/tests/run_parameter_sensitivity_sweep.sh" \
+  --manifest-in "${SWEEP_MINI_MANIFEST}" \
+  --out-dir "${SWEEP_MINI_DIR}" \
+  --profiles "baseline,word_size_28,word_size_38" \
+  --jobs 2
+
+if [[ -d "${SWEEP_MINI_DIR}/sweep_runs/hsp_cache" ]]; then
+  echo "FAIL: temporary sweep_runs/hsp_cache should have been cleaned up on exit" >&2
+  exit 1
+fi
+for expected_profile in baseline word_size_28 word_size_38; do
+  if [[ ! -s "${SWEEP_MINI_DIR}/sweep_profiles/${expected_profile}.tsv" ]]; then
+    echo "FAIL: missing persisted profile TSV ${SWEEP_MINI_DIR}/sweep_profiles/${expected_profile}.tsv" >&2
+    exit 1
+  fi
+done
+
+MOCK_GGDC_CSV_DIR="${OUTPUT_DIR}/mock_ggdc_csvs"
+mkdir -p "${MOCK_GGDC_CSV_DIR}"
+Rscript - "${SWEEP_MINI_DIR}/sweep_profiles/baseline.tsv" "${MOCK_GGDC_CSV_DIR}/ggdc_export.csv" "${MOCK_GGDC_CSV_DIR}/ggdc_grouped_export.csv" <<'RSCRIPT'
+library(data.table)
+cli_args <- commandArgs(trailingOnly = TRUE)
+baseline_rows <- fread(cli_args[1])
+
+# Reverse query/ref order on alternating rows, drop .fna extensions, and emit GGDC 3.0 bracketed CIs
+csv_rows <- baseline_rows[, .(
+  `Query genome` = ifelse(seq_len(.N) %% 2L == 1L, ref_label, query_label),
+  `Reference genome` = ifelse(seq_len(.N) %% 2L == 1L, query_label, ref_label),
+  `dDDH (d0, in %)` = round(100.0 * plogis(3.8 - 18.0 * d0), 1),
+  `C.I. (d0, in %)` = sprintf("[%.1f - %.1f]",
+                              pmax(0, round(100.0 * plogis(3.8 - 18.0 * d0) - 2.5, 1)),
+                              pmin(100, round(100.0 * plogis(3.8 - 18.0 * d0) + 2.5, 1))),
+  `Distance (d0)` = round(d0, 6),
+  `dDDH (d4, in %)` = round(100.0 * plogis(3.5 - 16.5 * d4), 1),
+  `C.I. (d4, in %)` = ifelse(seq_len(.N) %% 2L == 1L,
+                             sprintf("[%.1f..%.1f]",
+                                     pmax(0, round(100.0 * plogis(3.5 - 16.5 * d4) - 2.5, 1)),
+                                     pmin(100, round(100.0 * plogis(3.5 - 16.5 * d4) + 2.5, 1))),
+                             sprintf("[%.1f - %.1f]",
+                                     pmax(0, round(100.0 * plogis(3.5 - 16.5 * d4) - 2.5, 1)),
+                                     pmin(100, round(100.0 * plogis(3.5 - 16.5 * d4) + 2.5, 1)))),
+  `Distance (d4)` = round(d4, 6),
+  `dDDH (d6, in %)` = round(100.0 * plogis(3.6 - 17.0 * d6), 1),
+  `C.I. (d6, in %)` = sprintf("[%.1f - %.1f]",
+                              pmax(0, round(100.0 * plogis(3.6 - 17.0 * d6) - 2.5, 1)),
+                              pmin(100, round(100.0 * plogis(3.6 - 17.0 * d6) + 2.5, 1))),
+  `Distance (d6)` = round(d6, 6),
+  `G+C content difference (in %)` = round(delta_gc, 4)
+)]
+fwrite(csv_rows[1:4], cli_args[2])
+
+# Emit remaining 2 rows in GGDC 2-row grouped header format to verify multi-file + grouped-header ingestion
+grouped_header_line <- '"","","Formula 1","Formula 1","Formula 1","Formula 2","Formula 2","Formula 2","Formula 3","Formula 3","Formula 3",""'
+sub_header_line <- '"Query genome","Reference genome","DDH","Model C.I.","Distance","DDH","Model C.I.","Distance","DDH","Model C.I.","Distance","G+C content difference"'
+grouped_rows <- csv_rows[5:6]
+formatted_lines <- vapply(seq_len(nrow(grouped_rows)), function(row_idx) {
+  row_vals <- grouped_rows[row_idx]
+  sprintf(
+    '"%s","%s",%.1f,"%s",%.6f,%.1f,"%s",%.6f,%.1f,"%s",%.6f,%.4f',
+    row_vals$`Query genome`,
+    row_vals$`Reference genome`,
+    row_vals$`dDDH (d0, in %)`,
+    row_vals$`C.I. (d0, in %)`,
+    row_vals$`Distance (d0)`,
+    row_vals$`dDDH (d4, in %)`,
+    row_vals$`C.I. (d4, in %)`,
+    row_vals$`Distance (d4)`,
+    row_vals$`dDDH (d6, in %)`,
+    row_vals$`C.I. (d6, in %)`,
+    row_vals$`Distance (d6)`,
+    row_vals$`G+C content difference (in %)`
+  )
+}, character(1))
+writeLines(c(grouped_header_line, sub_header_line, formatted_lines), cli_args[3])
+RSCRIPT
+
+INGESTED_GGDC_TSV="${OUTPUT_DIR}/ingested_ggdc_filled.tsv"
+Rscript "${REPO_ROOT}/02_scripts/R/ingest_ggdc_results.R" \
+  --ggdc-csv-dir "${MOCK_GGDC_CSV_DIR}" \
+  --manifest-in "${SWEEP_MINI_MANIFEST}" \
+  --local-tsv "${SWEEP_MINI_DIR}/sweep_profiles/baseline.tsv" \
+  --out-tsv "${INGESTED_GGDC_TSV}" \
+  --report-json "${OUTPUT_DIR}/ingested_ggdc_report.json" \
+  --require-complete
+
+EVAL_OUT_DIR="${OUTPUT_DIR}/profile_pareto_eval"
+Rscript "${REPO_ROOT}/02_scripts/R/evaluate_sweep_against_ggdc.R" \
+  --ggdc-filled-tsv "${INGESTED_GGDC_TSV}" \
+  --profiles-dir "${SWEEP_MINI_DIR}/sweep_profiles" \
+  --out-dir "${EVAL_OUT_DIR}" \
+  --cv-mode loo
+
+SUPPLEMENT_CHECK_DIR="${OUTPUT_DIR}/supplement_panel_check"
+Rscript "${REPO_ROOT}/02_scripts/R/select_benchmark_panel.R" \
+  --genome-dir "${SYNTHETIC_DIR}" \
+  --supplement-genome-dir "${GUARDRAIL_DIR}" \
+  --skani-tsv "${SUPPLEMENT_CHECK_DIR}/results/skani.tsv" \
+  --out-benchmark-dir "${SUPPLEMENT_CHECK_DIR}/benchmark" \
+  --out-results-dir "${SUPPLEMENT_CHECK_DIR}/results" \
+  --threads 2
+
+Rscript - "${GGDC_BUNDLES_DIR}" "${INGESTED_GGDC_TSV}" "${EVAL_OUT_DIR}" "${SUPPLEMENT_CHECK_DIR}" <<'RSCRIPT'
+library(data.table)
+cli_args <- commandArgs(trailingOnly = TRUE)
+bundles_dir <- cli_args[1]
+ingested_tsv_path <- cli_args[2]
+eval_dir <- cli_args[3]
+supplement_dir <- cli_args[4]
+
+submission_plan <- fread(file.path(bundles_dir, "ggdc_submission_plan.tsv"))
+stopifnot(nrow(submission_plan) == 2L, sum(submission_plan$n_references) == 3L)
+stopifnot(file.exists(file.path(bundles_dir, "UPLOAD_CHECKLIST.md")))
+
+job_dirs <- list.dirs(bundles_dir, full.names = TRUE, recursive = FALSE)
+job_dirs <- job_dirs[grepl("^job_", basename(job_dirs))]
+stopifnot(length(job_dirs) == 2L)
+for (job_path in job_dirs) {
+  symlink_files <- list.files(job_path, recursive = TRUE, full.names = TRUE)
+  stopifnot(length(symlink_files) >= 2L)
+  for (link_file in symlink_files) {
+    link_target <- Sys.readlink(link_file)
+    stopifnot(nzchar(link_target), !startsWith(link_target, "/"), file.exists(link_file))
+  }
+}
+
+ingested_table <- fread(ingested_tsv_path)
+stopifnot(nrow(ingested_table) == 6L)
+stopifnot(all(is.finite(ingested_table$ggdc_d4)), all(is.finite(ingested_table$ggdc_dddh_f2)))
+stopifnot(all(is.finite(ingested_table$ggdc_ci_low_f2)), all(is.finite(ingested_table$ggdc_ci_high_f2)))
+stopifnot(all(ingested_table$ggdc_ci_low_f2 <= ingested_table$ggdc_ci_high_f2))
+
+leaderboard_table <- fread(file.path(eval_dir, "profile_leaderboard.tsv"))
+stopifnot(nrow(leaderboard_table) == 3L)
+stopifnot(all(c("baseline", "word_size_28", "word_size_38") %in% leaderboard_table$profile_name))
+stopifnot(all(is.finite(leaderboard_table$d4_mae)), all(is.finite(leaderboard_table$s2_d4_mae)), all(leaderboard_table$s2_n >= 1L))
+stopifnot(all(is.finite(leaderboard_table$cv_f2_dddh_mae)), all(is.finite(leaderboard_table$blastn_speedup_vs_baseline)))
+pareto_pdf <- file.path(eval_dir, "profile_pareto_d4.pdf")
+stopifnot(file.exists(pareto_pdf), file.info(pareto_pdf)$size > 0)
+
+supplement_inventory <- fread(file.path(supplement_dir, "results", "assembly_inventory.tsv"))
+stopifnot(nrow(supplement_inventory) == 5L)
+stopifnot("synthetic_low_cov_shared_island.fna" %in% supplement_inventory$fasta_filename)
+
+cat(sprintf(
+  "      GGDC bridge verified: %d star-hub jobs | %d ingested pairs | %d leaderboard profiles | %d supplemental assemblies\n",
+  nrow(submission_plan), nrow(ingested_table), nrow(leaderboard_table), nrow(supplement_inventory)
 ))
 RSCRIPT
 

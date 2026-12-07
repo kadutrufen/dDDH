@@ -12,6 +12,8 @@ suppressPackageStartupMessages({
 option_list <- list(
   make_option("--genome-dir", type = "character", default = "01_data/bacterial_genomes",
               help = "Directory of bacterial assembly FASTAs [default: %default]"),
+  make_option("--supplement-genome-dir", type = "character", default = NULL,
+              help = "Optional comma-separated supplemental FASTA directory(ies) merged non-destructively with --genome-dir"),
   make_option("--skani-tsv", type = "character", default = "04_results/benchmark_selection/skani_all_genomes.tsv",
               help = "Output/input path for raw skani triangle TSV [default: %default]"),
   make_option("--out-benchmark-dir", type = "character", default = "01_data/ggdc_benchmark",
@@ -182,22 +184,58 @@ inspect_fasta_assembly <- function(fasta_file_path) {
   )
 }
 
-genome_dir <- cli_options$`genome-dir`
+genome_dir <- sub("/+$", "", cli_options$`genome-dir`)
 if (!dir.exists(genome_dir)) {
   stop(sprintf("--genome-dir directory does not exist: %s", genome_dir))
 }
 
-fasta_files <- sort(list.files(
-  genome_dir,
-  pattern = "\\.(fa|fna|fasta|fas)(\\.gz)?$",
-  full.names = TRUE,
-  ignore.case = TRUE
-))
+source_directories <- c(genome_dir)
+if (!is.null(cli_options$`supplement-genome-dir`) && nzchar(trimws(cli_options$`supplement-genome-dir`))) {
+  supplement_dirs <- trimws(unlist(strsplit(cli_options$`supplement-genome-dir`, ",")))
+  supplement_dirs <- sub("/+$", "", supplement_dirs[nzchar(supplement_dirs)])
+  missing_supplements <- supplement_dirs[!dir.exists(supplement_dirs)]
+  if (length(missing_supplements) > 0L) {
+    stop(sprintf("--supplement-genome-dir directory not found: %s", paste(missing_supplements, collapse = ", ")))
+  }
+  source_directories <- c(source_directories, supplement_dirs)
+}
+
+discovered_paths <- character(0)
+seen_basenames <- character(0)
+for (source_directory in source_directories) {
+  dir_fastas <- sort(list.files(
+    source_directory,
+    pattern = "\\.(fa|fna|fasta|fas)(\\.gz)?$",
+    full.names = TRUE,
+    ignore.case = TRUE
+  ))
+  for (candidate_fasta in dir_fastas) {
+    candidate_basename <- basename(candidate_fasta)
+    if (candidate_basename %in% seen_basenames) {
+      message(sprintf(
+        "[select_benchmark_panel.R] Skipping duplicate basename '%s' in %s (keeping earlier directory copy).",
+        candidate_basename,
+        source_directory
+      ))
+      next
+    }
+    seen_basenames <- c(seen_basenames, candidate_basename)
+    discovered_paths <- c(discovered_paths, candidate_fasta)
+  }
+}
+
+fasta_files <- discovered_paths
 genome_count <- length(fasta_files)
 if (genome_count < 2L) {
-  stop(sprintf("Need at least 2 FASTA files in %s; found %d.", genome_dir, genome_count))
+  stop(sprintf("Need at least 2 FASTA files across source directories (%s); found %d.",
+               paste(source_directories, collapse = ", "), genome_count))
 }
-cat(sprintf("[select_benchmark_panel.R] Discovered %d assemblies in %s\n", genome_count, genome_dir))
+cat(sprintf(
+  "[select_benchmark_panel.R] Discovered %d unique assemblies across %d source directory(ies): %s\n",
+  genome_count,
+  length(source_directories),
+  paste(source_directories, collapse = ", ")
+))
 
 skani_tsv_path <- cli_options$`skani-tsv`
 dir.create(dirname(skani_tsv_path), recursive = TRUE, showWarnings = FALSE)
@@ -241,10 +279,9 @@ if (!isTRUE(cli_options$`skip-skani`)) {
 cat("[select_benchmark_panel.R] Computing assembly QC metrics across all genomes...\n")
 inventory_records <- lapply(fasta_files, function(fasta_path) {
   assembly_stats <- inspect_fasta_assembly(fasta_path)
-  relative_path <- file.path(genome_dir, basename(fasta_path))
   data.table(
     fasta_filename = basename(fasta_path),
-    relative_path = relative_path,
+    relative_path = fasta_path,
     contig_count = assembly_stats$contig_count,
     assembly_size_bp = assembly_stats$assembly_size_bp,
     contig_n50 = assembly_stats$contig_n50,
@@ -253,6 +290,7 @@ inventory_records <- lapply(fasta_files, function(fasta_path) {
   )
 })
 inventory_table <- rbindlist(inventory_records, use.names = TRUE)
+relative_path_lookup <- setNames(inventory_table$relative_path, inventory_table$fasta_filename)
 inventory_output_path <- file.path(results_dir, "assembly_inventory.tsv")
 fwrite(inventory_table, inventory_output_path, sep = "\t", quote = FALSE)
 
@@ -363,8 +401,8 @@ register_selected_pair <- function(pair_record, stratum_label) {
     clade_use_counts[[pair_clade_name]] <<- (clade_use_counts[[pair_clade_name]] %||% 0L) + 1L
   }
   selected_rows_list[[length(selected_rows_list) + 1L]] <<- data.table(
-    fasta_a = file.path(genome_dir, pair_record$fasta_a),
-    fasta_b = file.path(genome_dir, pair_record$fasta_b),
+    fasta_a = unname(relative_path_lookup[pair_record$fasta_a]),
+    fasta_b = unname(relative_path_lookup[pair_record$fasta_b]),
     stratum = stratum_label,
     skani_ani = round(as.numeric(pair_record$skani_ani), 4),
     skani_af_min = round(as.numeric(pair_record$skani_af_min), 4)
