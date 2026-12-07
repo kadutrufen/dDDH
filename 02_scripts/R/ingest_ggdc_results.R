@@ -22,6 +22,8 @@ option_list <- list(
               help = "Output filled benchmark TSV path ready for validate_benchmark.R & calibrate_dddh.R"),
   make_option("--report-json", type = "character", default = NULL,
               help = "Optional JSON ingestion coverage report path"),
+  make_option("--matched-only", action = "store_true", default = FALSE,
+              help = "Write only manifest pairs that have finite matched GGDC d4/f2 values"),
   make_option("--require-complete", action = "store_true", default = FALSE,
               help = "Fail with non-zero status if any manifest pair is missing GGDC Formula 2 metrics")
 )
@@ -140,6 +142,7 @@ find_first_matching_column <- function(normalized_headers, exact_candidates, reg
 
 read_single_ggdc_file <- function(csv_file_path) {
   raw_lines <- readLines(csv_file_path, warn = FALSE, encoding = "UTF-8")
+  raw_lines <- sub("\r$", "", raw_lines)
   raw_lines <- sub("^\ufeff", "", raw_lines)
   non_empty_lines <- raw_lines[nzchar(trimws(raw_lines))]
   non_comment_lines <- non_empty_lines[!grepl("^#", trimws(non_empty_lines))]
@@ -181,12 +184,16 @@ read_single_ggdc_file <- function(csv_file_path) {
         }
       }
       if (!is.na(sub_token) && nzchar(sub_token)) {
-        combined_headers[col_index] <- if (nzchar(active_group) &&
-                                           sub_token %in% c("ddh", "dddh", "model_c_i", "c_i", "ci", "distance")) {
+        is_formula_subcol <- sub_token %in% c(
+          "ddh", "dddh", "model_c_i", "c_i", "ci", "distance", "prob_ddh_70", "prob_dddh_70"
+        ) || grepl("^prob", sub_token)
+        combined_headers[col_index] <- if (nzchar(active_group) && is_formula_subcol) {
           paste0(active_group, "_", sub_token)
         } else {
           sub_token
         }
+      } else if (!is.na(top_token) && nzchar(top_token)) {
+        combined_headers[col_index] <- top_token
       } else {
         combined_headers[col_index] <- paste0("col_", col_index)
       }
@@ -265,6 +272,11 @@ read_single_ggdc_file <- function(csv_file_path) {
     c("distance_d0", "f1_distance", "ggdc_d0", "distance"),
     c("^distance.*d0", "^f1_dist")
   )
+  f1_prob70_index <- find_first_matching_column(
+    unique_headers,
+    c("f1_prob_ddh_70", "f1_prob_dddh_70", "ggdc_prob70_f1", "prob_ddh_70_d0", "prob_ddh_70"),
+    c("^f1_prob.*70", "^prob.*70.*(d0|f1)")
+  )
 
   f2_dddh_index <- find_first_matching_column(
     unique_headers,
@@ -281,6 +293,11 @@ read_single_ggdc_file <- function(csv_file_path) {
     c("distance_d4", "f2_distance", "ggdc_d4", "distance_dup1"),
     c("^distance.*d4", "^f2_dist")
   )
+  f2_prob70_index <- find_first_matching_column(
+    unique_headers,
+    c("f2_prob_ddh_70", "f2_prob_dddh_70", "ggdc_prob70_f2", "prob_ddh_70_d4", "prob_ddh_70_dup1"),
+    c("^f2_prob.*70", "^prob.*70.*(d4|f2)")
+  )
 
   f3_dddh_index <- find_first_matching_column(
     unique_headers,
@@ -296,6 +313,11 @@ read_single_ggdc_file <- function(csv_file_path) {
     unique_headers,
     c("distance_d6", "f3_distance", "ggdc_d6", "distance_dup2"),
     c("^distance.*d6", "^f3_dist")
+  )
+  f3_prob70_index <- find_first_matching_column(
+    unique_headers,
+    c("f3_prob_ddh_70", "f3_prob_dddh_70", "ggdc_prob70_f3", "prob_ddh_70_d6", "prob_ddh_70_dup2"),
+    c("^f3_prob.*70", "^prob.*70.*(d6|f3)")
   )
 
   delta_gc_index <- find_first_matching_column(
@@ -345,14 +367,17 @@ read_single_ggdc_file <- function(csv_file_path) {
     ggdc_dddh_f1 = pick_numeric_col(f1_dddh_index),
     ggdc_ci_low_f1 = f1_ci_bounds$low[non_empty_mask],
     ggdc_ci_high_f1 = f1_ci_bounds$high[non_empty_mask],
+    ggdc_prob70_f1 = pick_numeric_col(f1_prob70_index),
     ggdc_d4 = pick_numeric_col(f2_dist_index),
     ggdc_dddh_f2 = pick_numeric_col(f2_dddh_index),
     ggdc_ci_low_f2 = f2_ci_bounds$low[non_empty_mask],
     ggdc_ci_high_f2 = f2_ci_bounds$high[non_empty_mask],
+    ggdc_prob70_f2 = pick_numeric_col(f2_prob70_index),
     ggdc_d6 = pick_numeric_col(f3_dist_index),
     ggdc_dddh_f3 = pick_numeric_col(f3_dddh_index),
     ggdc_ci_low_f3 = f3_ci_bounds$low[non_empty_mask],
     ggdc_ci_high_f3 = f3_ci_bounds$high[non_empty_mask],
+    ggdc_prob70_f3 = pick_numeric_col(f3_prob70_index),
     ggdc_delta_gc = pick_numeric_col(delta_gc_index)
   )
 }
@@ -443,14 +468,17 @@ merged_benchmark <- merge(
     ggdc_dddh_f1,
     ggdc_ci_low_f1,
     ggdc_ci_high_f1,
+    ggdc_prob70_f1,
     ggdc_d4,
     ggdc_dddh_f2,
     ggdc_ci_low_f2,
     ggdc_ci_high_f2,
+    ggdc_prob70_f2,
     ggdc_d6,
     ggdc_dddh_f3,
     ggdc_ci_low_f3,
     ggdc_ci_high_f3,
+    ggdc_prob70_f3,
     ggdc_delta_gc
   )],
   by = ".pair_key",
@@ -488,17 +516,24 @@ if (!is.null(cli_options$`local-tsv`)) {
 
 matched_mask <- is.finite(merged_benchmark$ggdc_d4) & is.finite(merged_benchmark$ggdc_dddh_f2)
 matched_count <- sum(matched_mask)
+total_manifest_count <- nrow(merged_benchmark)
 missing_rows <- merged_benchmark[!matched_mask]
 unmatched_ggdc_rows <- deduplicated_ggdc[!.pair_key %in% manifest_clean$.pair_key]
 
 merged_benchmark[, .pair_key := NULL]
+output_benchmark_table <- if (isTRUE(cli_options$`matched-only`)) {
+  merged_benchmark[matched_mask]
+} else {
+  merged_benchmark
+}
 dir.create(dirname(cli_options$`out-tsv`), recursive = TRUE, showWarnings = FALSE)
-fwrite(merged_benchmark, cli_options$`out-tsv`, sep = "\t", na = "NA", quote = FALSE)
+fwrite(output_benchmark_table, cli_options$`out-tsv`, sep = "\t", na = "NA", quote = FALSE)
 
 cat(sprintf(
-  "[ingest_ggdc_results.R] Manifest pairs: %d | Matched GGDC (d4+f2): %d | Missing: %d | Extra unmatched GGDC rows: %d -> %s\n",
-  nrow(merged_benchmark),
+  "[ingest_ggdc_results.R] Manifest pairs: %d | Matched GGDC (d4+f2): %d | Written: %d | Missing: %d | Extra unmatched GGDC rows: %d -> %s\n",
+  total_manifest_count,
   matched_count,
+  nrow(output_benchmark_table),
   nrow(missing_rows),
   nrow(unmatched_ggdc_rows),
   cli_options$`out-tsv`
@@ -507,8 +542,9 @@ cat(sprintf(
 if (!is.null(cli_options$`report-json`)) {
   report_payload <- list(
     ggdc_files_ingested = basename(input_csv_files),
-    total_manifest_pairs = nrow(merged_benchmark),
+    total_manifest_pairs = total_manifest_count,
     matched_manifest_pairs = matched_count,
+    written_rows = nrow(output_benchmark_table),
     missing_manifest_pairs = nrow(missing_rows),
     extra_unmatched_ggdc_pairs = nrow(unmatched_ggdc_rows),
     missing_pair_labels = as.list(missing_rows$pair_label),

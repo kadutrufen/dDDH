@@ -890,6 +890,7 @@ fn print_usage() {
           --dust <yes|no|params>         BLAST dust filter (default: no)\n\
           --soft-masking <true|false>    BLAST soft masking (default: false)\n\
           --max-target-seqs <N>          BLAST max_target_seqs (default: 100000)\n\
+          --blast-arg <token>            Extra token forwarded to blastn (repeatable)\n\
           --blastn-bin <path>            Explicit path to blastn\n\
           --makeblastdb-bin <path>       Explicit path to makeblastdb\n\
           --nucmer-bin <path>            Explicit path to nucmer\n",
@@ -1058,6 +1059,7 @@ fn run_cli() -> Result<(), String> {
     let mut dust_filter = "no".to_string();
     let mut soft_masking = "false".to_string();
     let mut max_target_seqs = 100_000u64;
+    let mut extra_blast_args: Vec<String> = Vec::new();
     let mut threads_per_blast = 1u32;
     let mut trim_mode = TrimMode::BtopExact;
     let mut length_metric = HspLengthMetric::MeanSpan;
@@ -1220,6 +1222,13 @@ fn run_cli() -> Result<(), String> {
                             format!("Invalid --max-target-seqs: {}", parse_error)
                         })?
             }
+            "--blast-arg" => {
+                extra_blast_args.push(read_next_argument(
+                    remaining_args,
+                    &mut arg_index,
+                    "--blast-arg",
+                )?);
+            }
             "--blastn-bin" => {
                 blastn_override = Some(read_next_argument(
                     remaining_args,
@@ -1354,7 +1363,7 @@ fn run_cli() -> Result<(), String> {
                 soft_masking,
                 max_target_seqs,
                 threads_per_blast,
-                extra_args: Vec::new(),
+                extra_args: extra_blast_args,
                 trim_mode,
                 length_metric,
                 minimum_hsp_length,

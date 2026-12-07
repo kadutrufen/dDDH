@@ -32,11 +32,23 @@ option_list <- list(
               help = "Calibration fit summary JSON path (fit mode)"),
   make_option("--boot-reps", type = "integer", default = 200L,
               help = "Bootstrap replicates for empirical calibration diagnostics [default: %default]"),
+  make_option("--transform", type = "character", default = "log",
+              help = "Distance predictor transform for Formula 1/2/3 GLM: log | linear [default: %default]"),
+  make_option("--log-eps", type = "double", default = 1e-6,
+              help = "Lower distance floor before log(d) when --transform log [default: %default]"),
+  make_option("--calibration-label", type = "character", default = NULL,
+              help = "Optional calibration status label saved in model .rds [default: EMPIRICAL_BENCHMARK_FIT]"),
   make_option("--seed", type = "integer", default = 20261204L,
               help = "RNG seed for reproducible bootstrap [default: %default]")
 )
 
 cli_options <- parse_args(OptionParser(option_list = option_list))
+if (!cli_options$transform %in% c("log", "linear")) {
+  stop("--transform must be 'log' or 'linear'.")
+}
+if (!is.finite(cli_options$`log-eps`) || cli_options$`log-eps` <= 0.0 || cli_options$`log-eps` >= 0.1) {
+  stop("--log-eps must be in (0.0, 0.1).")
+}
 
 strip_fasta_extension <- function(input_paths) {
   base_names <- basename(as.character(input_paths))
@@ -53,16 +65,88 @@ build_canonical_pair_key <- function(query_labels, reference_labels) {
   )
 }
 
-fit_single_formula_glm <- function(merged_table, distance_column, dddh_column, bootstrap_replicates = 200L) {
-  valid_rows <- merged_table[!is.na(get(distance_column)) & !is.na(get(dddh_column))]
+compute_predictor_values <- function(distance_vector, transform_mode, log_epsilon) {
+  numeric_distances <- as.numeric(distance_vector)
+  if (transform_mode == "log") {
+    log(pmax(numeric_distances, log_epsilon))
+  } else {
+    numeric_distances
+  }
+}
+
+predict_glm_with_boundary <- function(glm_model, distance_vector, transform_mode, log_epsilon) {
+  numeric_distances <- as.numeric(distance_vector)
+  value_count <- length(numeric_distances)
+  estimate_pct <- rep(NA_real_, value_count)
+  ci_low_pct <- rep(NA_real_, value_count)
+  ci_high_pct <- rep(NA_real_, value_count)
+
+  zero_mask <- is.finite(numeric_distances) & (numeric_distances <= 0.0)
+  one_mask <- is.finite(numeric_distances) & (numeric_distances >= 1.0)
+  interior_mask <- is.finite(numeric_distances) & !zero_mask & !one_mask
+
+  if (any(zero_mask)) {
+    estimate_pct[zero_mask] <- 100.0
+    ci_low_pct[zero_mask] <- 100.0
+    ci_high_pct[zero_mask] <- 100.0
+  }
+  if (any(one_mask)) {
+    estimate_pct[one_mask] <- 0.0
+    ci_low_pct[one_mask] <- 0.0
+    ci_high_pct[one_mask] <- 0.0
+  }
+  if (any(interior_mask)) {
+    prediction_frame <- data.frame(
+      predictor_distance = compute_predictor_values(
+        numeric_distances[interior_mask],
+        transform_mode,
+        log_epsilon
+      )
+    )
+    link_predictions <- predict(
+      glm_model,
+      newdata = prediction_frame,
+      type = "link",
+      se.fit = TRUE
+    )
+    estimate_pct[interior_mask] <- plogis(link_predictions$fit) * 100.0
+    ci_low_pct[interior_mask] <- plogis(link_predictions$fit - 1.96 * link_predictions$se.fit) * 100.0
+    ci_high_pct[interior_mask] <- plogis(link_predictions$fit + 1.96 * link_predictions$se.fit) * 100.0
+  }
+  list(estimate = estimate_pct, ci_low = ci_low_pct, ci_high = ci_high_pct)
+}
+
+fit_single_formula_glm <- function(
+  merged_table,
+  distance_column,
+  dddh_column,
+  bootstrap_replicates = 200L,
+  transform_mode = "log",
+  log_epsilon = 1e-6
+) {
+  valid_rows <- merged_table[is.finite(get(distance_column)) & is.finite(get(dddh_column))]
   if (nrow(valid_rows) < 5L) {
     return(NULL)
   }
-  predictor_distance <- as.numeric(valid_rows[[distance_column]])
-  response_proportion <- pmin(pmax(as.numeric(valid_rows[[dddh_column]]) / 100.0, 1e-6), 1.0 - 1e-6)
+  raw_distances <- as.numeric(valid_rows[[distance_column]])
+  observed_percent <- as.numeric(valid_rows[[dddh_column]])
+
+  select_training_indices <- function(dist_vec) {
+    if (transform_mode == "log") {
+      interior_idx <- which(dist_vec > 0.0 & dist_vec < 1.0)
+      if (length(interior_idx) >= 3L && length(unique(dist_vec[interior_idx])) >= 2L) {
+        return(interior_idx)
+      }
+    }
+    seq_along(dist_vec)
+  }
+
+  train_indices <- select_training_indices(raw_distances)
+  train_distances <- raw_distances[train_indices]
+  train_observed <- observed_percent[train_indices]
   modeling_frame <- data.frame(
-    predictor_distance = predictor_distance,
-    response_proportion = response_proportion
+    predictor_distance = compute_predictor_values(train_distances, transform_mode, log_epsilon),
+    response_proportion = pmin(pmax(train_observed / 100.0, 1e-6), 1.0 - 1e-6)
   )
 
   glm_logit_model <- suppressWarnings(
@@ -77,7 +161,7 @@ fit_single_formula_glm <- function(merged_table, distance_column, dddh_column, b
       glm(
         response_proportion ~ splines::ns(
           predictor_distance,
-          df = min(3L, max(1L, length(unique(predictor_distance)) - 2L))
+          df = min(3L, max(1L, length(unique(modeling_frame$predictor_distance)) - 2L))
         ),
         family = quasibinomial(link = "logit"),
         data = modeling_frame
@@ -86,16 +170,63 @@ fit_single_formula_glm <- function(merged_table, distance_column, dddh_column, b
     error = function(fit_error) NULL
   )
 
-  predicted_percent <- as.numeric(
-    predict(glm_logit_model, newdata = modeling_frame, type = "response")
-  ) * 100.0
-  observed_percent <- as.numeric(valid_rows[[dddh_column]])
-  prediction_errors <- predicted_percent - observed_percent
+  in_sample_pred <- predict_glm_with_boundary(
+    glm_logit_model,
+    raw_distances,
+    transform_mode,
+    log_epsilon
+  )$estimate
+  prediction_errors <- in_sample_pred - observed_percent
+
+  # Exact Leave-One-Out CV diagnostics
+  total_pairs <- length(raw_distances)
+  oof_predictions <- rep(NA_real_, total_pairs)
+  for (leave_index in seq_len(total_pairs)) {
+    fold_distances <- raw_distances[-leave_index]
+    fold_observed <- observed_percent[-leave_index]
+    fold_train_idx <- select_training_indices(fold_distances)
+    if (length(fold_train_idx) >= 3L &&
+        length(unique(fold_distances[fold_train_idx])) >= 2L) {
+      fold_frame <- data.frame(
+        predictor_distance = compute_predictor_values(
+          fold_distances[fold_train_idx],
+          transform_mode,
+          log_epsilon
+        ),
+        response_proportion = pmin(pmax(fold_observed[fold_train_idx] / 100.0, 1e-6), 1.0 - 1e-6)
+      )
+      fold_glm <- tryCatch(
+        suppressWarnings(
+          glm(
+            response_proportion ~ predictor_distance,
+            family = quasibinomial(link = "logit"),
+            data = fold_frame
+          )
+        ),
+        error = function(fit_error) NULL
+      )
+      if (!is.null(fold_glm)) {
+        oof_predictions[leave_index] <- predict_glm_with_boundary(
+          fold_glm,
+          raw_distances[leave_index],
+          transform_mode,
+          log_epsilon
+        )$estimate
+      }
+    }
+  }
+  valid_oof_mask <- is.finite(oof_predictions)
+  loo_cv_mae_pct <- if (any(valid_oof_mask)) {
+    mean(abs(oof_predictions[valid_oof_mask] - observed_percent[valid_oof_mask]))
+  } else NA_real_
+  loo_cv_rmse_pct <- if (any(valid_oof_mask)) {
+    sqrt(mean((oof_predictions[valid_oof_mask] - observed_percent[valid_oof_mask])^2))
+  } else NA_real_
 
   bootstrap_coefficients <- matrix(NA_real_, nrow = bootstrap_replicates, ncol = 2L)
-  pair_count <- nrow(modeling_frame)
+  train_count <- nrow(modeling_frame)
   for (bootstrap_index in seq_len(bootstrap_replicates)) {
-    sampled_indices <- sample.int(pair_count, pair_count, replace = TRUE)
+    sampled_indices <- sample.int(train_count, train_count, replace = TRUE)
     bootstrap_frame <- modeling_frame[sampled_indices, , drop = FALSE]
     if (length(unique(bootstrap_frame$predictor_distance)) >= 2L) {
       bootstrap_model <- tryCatch(
@@ -137,33 +268,43 @@ fit_single_formula_glm <- function(merged_table, distance_column, dddh_column, b
   list(
     dist_col = distance_column,
     dddh_col = dddh_column,
-    n_pairs = pair_count,
+    transform_mode = transform_mode,
+    log_epsilon = log_epsilon,
+    n_pairs = total_pairs,
+    n_interior_train = train_count,
     glm_model = glm_logit_model,
     spline_model = spline_logit_model,
     coefficients = as.list(coef(glm_logit_model)),
     bootstrap_ci = coefficient_ci,
     in_sample_mae_pct = mean(abs(prediction_errors)),
     in_sample_rmse_pct = sqrt(mean(prediction_errors^2)),
+    loo_cv_mae_pct = loo_cv_mae_pct,
+    loo_cv_rmse_pct = loo_cv_rmse_pct,
     spline_in_sample_mae_pct = if (!is.null(spline_logit_model)) {
       mean(abs(as.numeric(
         predict(spline_logit_model, newdata = modeling_frame, type = "response")
-      ) * 100.0 - observed_percent))
+      ) * 100.0 - train_observed))
     } else NA_real_
   )
 }
 
 predict_formula_with_ci <- function(fitted_formula, distance_vector) {
-  prediction_frame <- data.frame(predictor_distance = as.numeric(distance_vector))
-  link_predictions <- predict(
+  active_transform <- if (!is.null(fitted_formula$transform_mode)) {
+    fitted_formula$transform_mode
+  } else {
+    "linear"
+  }
+  active_epsilon <- if (!is.null(fitted_formula$log_epsilon)) {
+    fitted_formula$log_epsilon
+  } else {
+    1e-6
+  }
+  predict_glm_with_boundary(
     fitted_formula$glm_model,
-    newdata = prediction_frame,
-    type = "link",
-    se.fit = TRUE
+    distance_vector,
+    active_transform,
+    active_epsilon
   )
-  estimate_pct <- plogis(link_predictions$fit) * 100.0
-  ci_low_pct <- plogis(link_predictions$fit - 1.96 * link_predictions$se.fit) * 100.0
-  ci_high_pct <- plogis(link_predictions$fit + 1.96 * link_predictions$se.fit) * 100.0
-  list(estimate = estimate_pct, ci_low = ci_low_pct, ci_high = ci_high_pct)
 }
 
 if (is.null(cli_options$`local-tsv`) || !file.exists(cli_options$`local-tsv`)) {
@@ -183,6 +324,7 @@ if (cli_options$mode == "stub-check") {
     dddh_f2_pct = NA_real_,
     dddh_f2_ci_low = NA_real_,
     dddh_f2_ci_high = NA_real_,
+    prob_dddh_ge_70_f2 = NA_real_,
     dddh_f3_pct = NA_real_,
     species_same_70 = NA,
     subspecies_same_79 = NA,
@@ -245,21 +387,57 @@ if (cli_options$mode == "stub-check") {
   }
 
   formula_one_fit <- if ("ggdc_dddh_f1" %in% names(merged_table)) {
-    fit_single_formula_glm(merged_table, "d0", "ggdc_dddh_f1", cli_options$`boot-reps`)
+    fit_single_formula_glm(
+      merged_table, "d0", "ggdc_dddh_f1", cli_options$`boot-reps`,
+      transform_mode = cli_options$transform, log_epsilon = cli_options$`log-eps`
+    )
   } else NULL
   formula_two_fit <- if ("ggdc_dddh_f2" %in% names(merged_table)) {
-    fit_single_formula_glm(merged_table, "d4", "ggdc_dddh_f2", cli_options$`boot-reps`)
+    fit_single_formula_glm(
+      merged_table, "d4", "ggdc_dddh_f2", cli_options$`boot-reps`,
+      transform_mode = cli_options$transform, log_epsilon = cli_options$`log-eps`
+    )
   } else NULL
   formula_three_fit <- if ("ggdc_dddh_f3" %in% names(merged_table)) {
-    fit_single_formula_glm(merged_table, "d6", "ggdc_dddh_f3", cli_options$`boot-reps`)
+    fit_single_formula_glm(
+      merged_table, "d6", "ggdc_dddh_f3", cli_options$`boot-reps`,
+      transform_mode = cli_options$transform, log_epsilon = cli_options$`log-eps`
+    )
+  } else NULL
+  prob70_f2_fit <- if ("ggdc_prob70_f2" %in% names(merged_table) &&
+                       sum(is.finite(merged_table$ggdc_prob70_f2)) >= 5L) {
+    fit_single_formula_glm(
+      merged_table, "d4", "ggdc_prob70_f2", cli_options$`boot-reps`,
+      transform_mode = "linear", log_epsilon = cli_options$`log-eps`
+    )
   } else NULL
 
   if (is.null(formula_two_fit)) {
     stop("fit mode failed: could not fit Formula 2 (d4 -> ggdc_dddh_f2).")
   }
 
+  alt_transform <- if (cli_options$transform == "log") "linear" else "log"
+  alt_formula_one <- if ("ggdc_dddh_f1" %in% names(merged_table)) {
+    fit_single_formula_glm(merged_table, "d0", "ggdc_dddh_f1", 0L, alt_transform, cli_options$`log-eps`)
+  } else NULL
+  alt_formula_two <- if ("ggdc_dddh_f2" %in% names(merged_table)) {
+    fit_single_formula_glm(merged_table, "d4", "ggdc_dddh_f2", 0L, alt_transform, cli_options$`log-eps`)
+  } else NULL
+  alt_formula_three <- if ("ggdc_dddh_f3" %in% names(merged_table)) {
+    fit_single_formula_glm(merged_table, "d6", "ggdc_dddh_f3", 0L, alt_transform, cli_options$`log-eps`)
+  } else NULL
+
+  calibration_label <- if (!is.null(cli_options$`calibration-label`) &&
+                           nzchar(trimws(cli_options$`calibration-label`))) {
+    trimws(cli_options$`calibration-label`)
+  } else {
+    "EMPIRICAL_BENCHMARK_FIT"
+  }
+
   model_bundle <- list(
-    calibration_status = "EMPIRICAL_BENCHMARK_FIT",
+    calibration_status = calibration_label,
+    transform_mode = cli_options$transform,
+    log_epsilon = cli_options$`log-eps`,
     created_utc = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
     n_matched_pairs = nrow(merged_table),
     boot_reps = cli_options$`boot-reps`,
@@ -268,29 +446,58 @@ if (cli_options$mode == "stub-check") {
       formula_one = formula_one_fit,
       formula_two = formula_two_fit,
       formula_three = formula_three_fit
-    )
+    ),
+    prob70_formula_two = prob70_f2_fit
   )
 
   dir.create(dirname(cli_options$`model-rds`), recursive = TRUE, showWarnings = FALSE)
   saveRDS(model_bundle, cli_options$`model-rds`)
 
+  summarize_fit <- function(formula_item) {
+    if (is.null(formula_item)) return(NULL)
+    list(
+      dist_col = formula_item$dist_col,
+      dddh_col = formula_item$dddh_col,
+      transform_mode = formula_item$transform_mode,
+      n_pairs = formula_item$n_pairs,
+      n_interior_train = formula_item$n_interior_train,
+      coefficients = formula_item$coefficients,
+      bootstrap_ci = formula_item$bootstrap_ci,
+      in_sample_mae_pct = formula_item$in_sample_mae_pct,
+      in_sample_rmse_pct = formula_item$in_sample_rmse_pct,
+      loo_cv_mae_pct = formula_item$loo_cv_mae_pct,
+      loo_cv_rmse_pct = formula_item$loo_cv_rmse_pct,
+      spline_in_sample_mae_pct = formula_item$spline_in_sample_mae_pct
+    )
+  }
+
+  build_transform_pair <- function(primary_fit, secondary_fit) {
+    if (is.null(primary_fit) || is.null(secondary_fit)) return(NULL)
+    log_fit <- if (primary_fit$transform_mode == "log") primary_fit else secondary_fit
+    linear_fit <- if (primary_fit$transform_mode == "linear") primary_fit else secondary_fit
+    list(
+      log_in_sample_mae_pct = log_fit$in_sample_mae_pct,
+      log_loo_cv_mae_pct = log_fit$loo_cv_mae_pct,
+      log_loo_cv_rmse_pct = log_fit$loo_cv_rmse_pct,
+      linear_in_sample_mae_pct = linear_fit$in_sample_mae_pct,
+      linear_loo_cv_mae_pct = linear_fit$loo_cv_mae_pct,
+      linear_loo_cv_rmse_pct = linear_fit$loo_cv_rmse_pct
+    )
+  }
+
   summary_payload <- list(
     calibration_status = model_bundle$calibration_status,
+    transform_mode = model_bundle$transform_mode,
+    log_epsilon = model_bundle$log_epsilon,
     created_utc = model_bundle$created_utc,
     n_matched_pairs = model_bundle$n_matched_pairs,
-    formulas = lapply(model_bundle$formulas, function(formula_item) {
-      if (is.null(formula_item)) return(NULL)
-      list(
-        dist_col = formula_item$dist_col,
-        dddh_col = formula_item$dddh_col,
-        n_pairs = formula_item$n_pairs,
-        coefficients = formula_item$coefficients,
-        bootstrap_ci = formula_item$bootstrap_ci,
-        in_sample_mae_pct = formula_item$in_sample_mae_pct,
-        in_sample_rmse_pct = formula_item$in_sample_rmse_pct,
-        spline_in_sample_mae_pct = formula_item$spline_in_sample_mae_pct
-      )
-    })
+    formulas = lapply(model_bundle$formulas, summarize_fit),
+    prob70_formula_two = summarize_fit(prob70_f2_fit),
+    transform_comparison = list(
+      formula_one = build_transform_pair(formula_one_fit, alt_formula_one),
+      formula_two = build_transform_pair(formula_two_fit, alt_formula_two),
+      formula_three = build_transform_pair(formula_three_fit, alt_formula_three)
+    )
   )
 
   if (!is.null(cli_options$`out-json`)) {
@@ -298,8 +505,12 @@ if (cli_options$mode == "stub-check") {
     write_json(summary_payload, cli_options$`out-json`, auto_unbox = TRUE, pretty = TRUE)
   }
   cat(sprintf(
-    "[calibrate_dddh.R fit] Fitted empirical quasibinomial GLMs on %d pairs (f2 MAE=%.3f%%). Saved %s\n",
-    nrow(merged_table), formula_two_fit$in_sample_mae_pct, cli_options$`model-rds`
+    "[calibrate_dddh.R fit] Fitted %s-transform GLMs on %d pairs (f2 MAE=%.4f%%, LOO-CV MAE=%.4f%%). Saved %s\n",
+    cli_options$transform,
+    nrow(merged_table),
+    formula_two_fit$in_sample_mae_pct,
+    formula_two_fit$loo_cv_mae_pct,
+    cli_options$`model-rds`
   ))
 } else if (cli_options$mode == "predict") {
   if (is.null(cli_options$`model-rds`) || !file.exists(cli_options$`model-rds`)) {
@@ -336,6 +547,14 @@ if (cli_options$mode == "stub-check") {
     formula_two_ci_high[valid_d4_mask] <- formula_two_pred$ci_high
   }
 
+  prob70_f2_est <- rep(NA_real_, nrow(local_pair_table))
+  if (!is.null(model_bundle$prob70_formula_two) && any(valid_d4_mask)) {
+    prob70_f2_est[valid_d4_mask] <- predict_formula_with_ci(
+      model_bundle$prob70_formula_two,
+      local_pair_table$d4[valid_d4_mask]
+    )$estimate
+  }
+
   formula_three_est <- rep(NA_real_, nrow(local_pair_table))
   if (!is.null(model_bundle$formulas$formula_three) && any(valid_d6_mask)) {
     formula_three_est[valid_d6_mask] <- predict_formula_with_ci(
@@ -349,6 +568,7 @@ if (cli_options$mode == "stub-check") {
     dddh_f2_pct = round(formula_two_est, 4),
     dddh_f2_ci_low = round(formula_two_ci_low, 4),
     dddh_f2_ci_high = round(formula_two_ci_high, 4),
+    prob_dddh_ge_70_f2 = round(prob70_f2_est, 4),
     dddh_f3_pct = round(formula_three_est, 4),
     species_same_70 = ifelse(is.finite(formula_two_est), formula_two_est >= 70.0, NA),
     subspecies_same_79 = ifelse(is.finite(formula_two_est), formula_two_est >= 79.0, NA),

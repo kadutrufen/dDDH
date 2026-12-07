@@ -19,6 +19,10 @@ option_list <- list(
               help = "Output directory for profile_leaderboard.tsv, profile_pareto_d4.pdf, and JSON summary [default: %default]"),
   make_option("--cv-mode", type = "character", default = "loo",
               help = "Cross-validation mode for Stage B Formula 2 GLM: loo | kfold [default: %default]"),
+  make_option("--transform", type = "character", default = "log",
+              help = "Distance predictor transform for Stage B GLM: log | linear [default: %default]"),
+  make_option("--log-eps", type = "double", default = 1e-6,
+              help = "Distance floor before log(d4) [default: %default]"),
   make_option("--baseline-profile", type = "character", default = "baseline",
               help = "Baseline profile name used for speedup ratios [default: %default]"),
   make_option("--seed", type = "integer", default = 20261204L,
@@ -34,6 +38,9 @@ if (is.null(cli_options$`profiles-dir`) || !dir.exists(cli_options$`profiles-dir
 }
 if (!cli_options$`cv-mode` %in% c("loo", "kfold")) {
   stop("--cv-mode must be 'loo' or 'kfold'.")
+}
+if (!cli_options$transform %in% c("log", "linear")) {
+  stop("--transform must be 'log' or 'linear'.")
 }
 set.seed(cli_options$seed)
 
@@ -81,7 +88,13 @@ compute_distance_metrics <- function(observed_values, predicted_values) {
   )
 }
 
-evaluate_cv_formula_two <- function(distance_vector, target_dddh_pct, cross_val_mode) {
+evaluate_cv_formula_two <- function(
+  distance_vector,
+  target_dddh_pct,
+  cross_val_mode,
+  transform_mode = "log",
+  log_epsilon = 1e-6
+) {
   valid_mask <- is.finite(distance_vector) & is.finite(target_dddh_pct)
   valid_count <- sum(valid_mask)
   if (valid_count < 5L || length(unique(distance_vector[valid_mask])) < 2L) {
@@ -97,15 +110,23 @@ evaluate_cv_formula_two <- function(distance_vector, target_dddh_pct, cross_val_
     ))
   }
 
-  predictor_vals <- as.numeric(distance_vector[valid_mask])
+  raw_distances <- as.numeric(distance_vector[valid_mask])
   response_pct <- as.numeric(target_dddh_pct[valid_mask])
   response_prop <- pmin(pmax(response_pct / 100.0, 1e-6), 1.0 - 1e-6)
+
+  encode_predictor <- function(dist_vec) {
+    if (transform_mode == "log") {
+      log(pmax(dist_vec, log_epsilon))
+    } else {
+      dist_vec
+    }
+  }
 
   fold_assignments <- if (cross_val_mode == "loo") {
     seq_len(valid_count)
   } else {
     fold_count <- min(5L, valid_count)
-    ordered_indices <- order(response_pct, predictor_vals)
+    ordered_indices <- order(response_pct, raw_distances)
     assigned <- integer(valid_count)
     assigned[ordered_indices] <- rep(seq_len(fold_count), length.out = valid_count)
     assigned
@@ -116,14 +137,19 @@ evaluate_cv_formula_two <- function(distance_vector, target_dddh_pct, cross_val_
   for (held_out_fold in unique_folds) {
     train_mask <- fold_assignments != held_out_fold
     test_mask <- fold_assignments == held_out_fold
-    if (sum(train_mask) < 3L || length(unique(predictor_vals[train_mask])) < 2L) {
+    if (transform_mode == "log") {
+      interior_train <- train_mask & (raw_distances > 0.0) & (raw_distances < 1.0)
+      if (sum(interior_train) >= 3L && length(unique(raw_distances[interior_train])) >= 2L) {
+        train_mask <- interior_train
+      }
+    }
+    if (sum(train_mask) < 3L || length(unique(raw_distances[train_mask])) < 2L) {
       next
     }
     train_frame <- data.frame(
-      predictor_distance = predictor_vals[train_mask],
+      predictor_distance = encode_predictor(raw_distances[train_mask]),
       response_proportion = response_prop[train_mask]
     )
-    test_frame <- data.frame(predictor_distance = predictor_vals[test_mask])
     fitted_glm <- tryCatch(
       suppressWarnings(
         stats::glm(
@@ -135,9 +161,20 @@ evaluate_cv_formula_two <- function(distance_vector, target_dddh_pct, cross_val_
       error = function(fit_error) NULL
     )
     if (!is.null(fitted_glm)) {
-      oof_predictions[test_mask] <- as.numeric(
-        stats::predict(fitted_glm, newdata = test_frame, type = "response")
-      ) * 100.0
+      test_distances <- raw_distances[test_mask]
+      fold_preds <- rep(NA_real_, length(test_distances))
+      zero_idx <- test_distances <= 0.0
+      one_idx <- test_distances >= 1.0
+      mid_idx <- !zero_idx & !one_idx
+      fold_preds[zero_idx] <- 100.0
+      fold_preds[one_idx] <- 0.0
+      if (any(mid_idx)) {
+        mid_frame <- data.frame(predictor_distance = encode_predictor(test_distances[mid_idx]))
+        fold_preds[mid_idx] <- as.numeric(
+          stats::predict(fitted_glm, newdata = mid_frame, type = "response")
+        ) * 100.0
+      }
+      oof_predictions[test_mask] <- fold_preds
     }
   }
 
@@ -253,7 +290,13 @@ for (file_index in seq_along(profile_tsv_files)) {
   s2_d4_stats <- compute_distance_metrics(s2_subset$ggdc_d4, s2_subset$d4)
 
   cv_stats <- if ("ggdc_dddh_f2" %in% names(ok_joined)) {
-    evaluate_cv_formula_two(ok_joined$d4, ok_joined$ggdc_dddh_f2, cli_options$`cv-mode`)
+    evaluate_cv_formula_two(
+      ok_joined$d4,
+      ok_joined$ggdc_dddh_f2,
+      cli_options$`cv-mode`,
+      cli_options$transform,
+      cli_options$`log-eps`
+    )
   } else {
     list(
       cv_n = 0L,

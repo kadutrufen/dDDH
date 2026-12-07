@@ -532,17 +532,18 @@ mock_benchmark <- input_pairs[, .(
   query_fasta = query_label,
   ref_fasta = ref_label,
   ggdc_d0 = d0,
-  ggdc_dddh_f1 = round(100 * plogis(3.8 - 18.0 * d0), 2),
-  ggdc_ci_low_f1 = pmax(0, round(100 * plogis(3.8 - 18.0 * d0) - 2.5, 2)),
-  ggdc_ci_high_f1 = pmin(100, round(100 * plogis(3.8 - 18.0 * d0) + 2.5, 2)),
+  ggdc_dddh_f1 = ifelse(d0 <= 0, 100, ifelse(d0 >= 1, 0, round(100 * plogis(-1.7 - 1.1 * log(pmax(d0, 1e-6))), 2))),
+  ggdc_ci_low_f1 = pmax(0, ifelse(d0 <= 0, 100, ifelse(d0 >= 1, 0, round(100 * plogis(-1.7 - 1.1 * log(pmax(d0, 1e-6))) - 2.5, 2)))),
+  ggdc_ci_high_f1 = pmin(100, ifelse(d0 <= 0, 100, ifelse(d0 >= 1, 0, round(100 * plogis(-1.7 - 1.1 * log(pmax(d0, 1e-6))) + 2.5, 2)))),
   ggdc_d4 = d4,
-  ggdc_dddh_f2 = round(100 * plogis(3.5 - 16.5 * d4), 2),
-  ggdc_ci_low_f2 = pmax(0, round(100 * plogis(3.5 - 16.5 * d4) - 2.5, 2)),
-  ggdc_ci_high_f2 = pmin(100, round(100 * plogis(3.5 - 16.5 * d4) + 2.5, 2)),
+  ggdc_dddh_f2 = ifelse(d4 <= 0, 100, ifelse(d4 >= 1, 0, round(100 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))), 2))),
+  ggdc_ci_low_f2 = pmax(0, ifelse(d4 <= 0, 100, ifelse(d4 >= 1, 0, round(100 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))) - 2.5, 2)))),
+  ggdc_ci_high_f2 = pmin(100, ifelse(d4 <= 0, 100, ifelse(d4 >= 1, 0, round(100 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))) + 2.5, 2)))),
+  ggdc_prob70_f2 = round(100 * plogis(4.08 - 77.1 * d4), 2),
   ggdc_d6 = d6,
-  ggdc_dddh_f3 = round(100 * plogis(3.6 - 17.0 * d6), 2),
-  ggdc_ci_low_f3 = pmax(0, round(100 * plogis(3.6 - 17.0 * d6) - 2.5, 2)),
-  ggdc_ci_high_f3 = pmin(100, round(100 * plogis(3.6 - 17.0 * d6) + 2.5, 2)),
+  ggdc_dddh_f3 = ifelse(d6 <= 0, 100, ifelse(d6 >= 1, 0, round(100 * plogis(-2.1 - 1.15 * log(pmax(d6, 1e-6))), 2))),
+  ggdc_ci_low_f3 = pmax(0, ifelse(d6 <= 0, 100, ifelse(d6 >= 1, 0, round(100 * plogis(-2.1 - 1.15 * log(pmax(d6, 1e-6))) - 2.5, 2)))),
+  ggdc_ci_high_f3 = pmin(100, ifelse(d6 <= 0, 100, ifelse(d6 >= 1, 0, round(100 * plogis(-2.1 - 1.15 * log(pmax(d6, 1e-6))) + 2.5, 2)))),
   ggdc_delta_gc = delta_gc
 )]
 fwrite(mock_benchmark, file.path(output_dir, "mock_ggdc_benchmark.tsv"), sep = "\t")
@@ -691,56 +692,78 @@ library(data.table)
 cli_args <- commandArgs(trailingOnly = TRUE)
 baseline_rows <- fread(cli_args[1])
 
-# Reverse query/ref order on alternating rows, drop .fna extensions, and emit GGDC 3.0 bracketed CIs
+# Reverse query/ref order on alternating rows, drop .fna extensions, and emit log-logistic GGDC 3.0 values
 csv_rows <- baseline_rows[, .(
   `Query genome` = ifelse(seq_len(.N) %% 2L == 1L, ref_label, query_label),
   `Reference genome` = ifelse(seq_len(.N) %% 2L == 1L, query_label, ref_label),
-  `dDDH (d0, in %)` = round(100.0 * plogis(3.8 - 18.0 * d0), 1),
+  `dDDH (d0, in %)` = ifelse(d0 <= 0, 100.0, ifelse(d0 >= 1, 0.0, round(100.0 * plogis(-1.7 - 1.1 * log(pmax(d0, 1e-6))), 1))),
   `C.I. (d0, in %)` = sprintf("[%.1f - %.1f]",
-                              pmax(0, round(100.0 * plogis(3.8 - 18.0 * d0) - 2.5, 1)),
-                              pmin(100, round(100.0 * plogis(3.8 - 18.0 * d0) + 2.5, 1))),
+                              pmax(0, ifelse(d0 <= 0, 100.0, ifelse(d0 >= 1, 0.0, round(100.0 * plogis(-1.7 - 1.1 * log(pmax(d0, 1e-6))) - 2.5, 1)))),
+                              pmin(100, ifelse(d0 <= 0, 100.0, ifelse(d0 >= 1, 0.0, round(100.0 * plogis(-1.7 - 1.1 * log(pmax(d0, 1e-6))) + 2.5, 1))))),
   `Distance (d0)` = round(d0, 6),
-  `dDDH (d4, in %)` = round(100.0 * plogis(3.5 - 16.5 * d4), 1),
+  `Prob. DDH >= 70% (d0)` = round(100.0 * plogis(4.0 - 70.0 * d0), 2),
+  `dDDH (d4, in %)` = ifelse(d4 <= 0, 100.0, ifelse(d4 >= 1, 0.0, round(100.0 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))), 1))),
   `C.I. (d4, in %)` = ifelse(seq_len(.N) %% 2L == 1L,
                              sprintf("[%.1f..%.1f]",
-                                     pmax(0, round(100.0 * plogis(3.5 - 16.5 * d4) - 2.5, 1)),
-                                     pmin(100, round(100.0 * plogis(3.5 - 16.5 * d4) + 2.5, 1))),
+                                     pmax(0, ifelse(d4 <= 0, 100.0, ifelse(d4 >= 1, 0.0, round(100.0 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))) - 2.5, 1)))),
+                                     pmin(100, ifelse(d4 <= 0, 100.0, ifelse(d4 >= 1, 0.0, round(100.0 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))) + 2.5, 1))))),
                              sprintf("[%.1f - %.1f]",
-                                     pmax(0, round(100.0 * plogis(3.5 - 16.5 * d4) - 2.5, 1)),
-                                     pmin(100, round(100.0 * plogis(3.5 - 16.5 * d4) + 2.5, 1)))),
+                                     pmax(0, ifelse(d4 <= 0, 100.0, ifelse(d4 >= 1, 0.0, round(100.0 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))) - 2.5, 1)))),
+                                     pmin(100, ifelse(d4 <= 0, 100.0, ifelse(d4 >= 1, 0.0, round(100.0 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))) + 2.5, 1)))))),
   `Distance (d4)` = round(d4, 6),
-  `dDDH (d6, in %)` = round(100.0 * plogis(3.6 - 17.0 * d6), 1),
+  `Prob. DDH >= 70% (d4)` = round(100.0 * plogis(4.08 - 77.1 * d4), 2),
+  `dDDH (d6, in %)` = ifelse(d6 <= 0, 100.0, ifelse(d6 >= 1, 0.0, round(100.0 * plogis(-2.1 - 1.15 * log(pmax(d6, 1e-6))), 1))),
   `C.I. (d6, in %)` = sprintf("[%.1f - %.1f]",
-                              pmax(0, round(100.0 * plogis(3.6 - 17.0 * d6) - 2.5, 1)),
-                              pmin(100, round(100.0 * plogis(3.6 - 17.0 * d6) + 2.5, 1))),
+                              pmax(0, ifelse(d6 <= 0, 100.0, ifelse(d6 >= 1, 0.0, round(100.0 * plogis(-2.1 - 1.15 * log(pmax(d6, 1e-6))) - 2.5, 1)))),
+                              pmin(100, ifelse(d6 <= 0, 100.0, ifelse(d6 >= 1, 0.0, round(100.0 * plogis(-2.1 - 1.15 * log(pmax(d6, 1e-6))) + 2.5, 1))))),
   `Distance (d6)` = round(d6, 6),
+  `Prob. DDH >= 70% (d6)` = round(100.0 * plogis(4.0 - 72.0 * d6), 2),
   `G+C content difference (in %)` = round(delta_gc, 4)
 )]
-fwrite(csv_rows[1:4], cli_args[2])
+fwrite(csv_rows[1:4, .(
+  `Query genome`,
+  `Reference genome`,
+  `dDDH (d0, in %)`,
+  `C.I. (d0, in %)`,
+  `Distance (d0)`,
+  `dDDH (d4, in %)`,
+  `C.I. (d4, in %)`,
+  `Distance (d4)`,
+  `dDDH (d6, in %)`,
+  `C.I. (d6, in %)`,
+  `Distance (d6)`,
+  `G+C content difference (in %)`
+)], cli_args[2])
 
-# Emit remaining 2 rows in GGDC 2-row grouped header format to verify multi-file + grouped-header ingestion
-grouped_header_line <- '"","","Formula 1","Formula 1","Formula 1","Formula 2","Formula 2","Formula 2","Formula 3","Formula 3","Formula 3",""'
-sub_header_line <- '"Query genome","Reference genome","DDH","Model C.I.","Distance","DDH","Model C.I.","Distance","DDH","Model C.I.","Distance","G+C content difference"'
+# Emit remaining 2 rows in exact real 15-column GGDC 3.0 format (blank Row-2 Col-15, [low - high%], Prob. DDH >= 70%, CRLF)
+grouped_header_line <- ",,Formula 1,,,,Formula 2,,,,Formula 3,,,,G+C difference"
+sub_header_line <- "Query genome,Reference genome,DDH,Model C.I.,Distance,Prob. DDH >= 70%,DDH,Model C.I.,Distance,Prob. DDH >= 70%,DDH,Model C.I.,Distance,Prob. DDH >= 70%,"
 grouped_rows <- csv_rows[5:6]
 formatted_lines <- vapply(seq_len(nrow(grouped_rows)), function(row_idx) {
   row_vals <- grouped_rows[row_idx]
   sprintf(
-    '"%s","%s",%.1f,"%s",%.6f,%.1f,"%s",%.6f,%.1f,"%s",%.6f,%.4f',
+    "%s,%s,%.1f,%s%%,%.6f,%.2f,%.1f,%s%%,%.6f,%.2f,%.1f,%s%%,%.6f,%.2f,%.4f",
     row_vals$`Query genome`,
     row_vals$`Reference genome`,
     row_vals$`dDDH (d0, in %)`,
-    row_vals$`C.I. (d0, in %)`,
+    sub("\\]$", "", row_vals$`C.I. (d0, in %)`),
     row_vals$`Distance (d0)`,
+    row_vals$`Prob. DDH >= 70% (d0)`,
     row_vals$`dDDH (d4, in %)`,
-    row_vals$`C.I. (d4, in %)`,
+    sub("\\]$", "", row_vals$`C.I. (d4, in %)`),
     row_vals$`Distance (d4)`,
+    row_vals$`Prob. DDH >= 70% (d4)`,
     row_vals$`dDDH (d6, in %)`,
-    row_vals$`C.I. (d6, in %)`,
+    sub("\\]$", "", row_vals$`C.I. (d6, in %)`),
     row_vals$`Distance (d6)`,
+    row_vals$`Prob. DDH >= 70% (d6)`,
     row_vals$`G+C content difference (in %)`
   )
 }, character(1))
-writeLines(c(grouped_header_line, sub_header_line, formatted_lines), cli_args[3])
+writeBin(
+  charToRaw(paste0(paste(c(grouped_header_line, sub_header_line, formatted_lines), collapse = "\r\n"), "\r\n")),
+  cli_args[3]
+)
 RSCRIPT
 
 INGESTED_GGDC_TSV="${OUTPUT_DIR}/ingested_ggdc_filled.tsv"
@@ -799,6 +822,14 @@ stopifnot(nrow(ingested_table) == 6L)
 stopifnot(all(is.finite(ingested_table$ggdc_d4)), all(is.finite(ingested_table$ggdc_dddh_f2)))
 stopifnot(all(is.finite(ingested_table$ggdc_ci_low_f2)), all(is.finite(ingested_table$ggdc_ci_high_f2)))
 stopifnot(all(ingested_table$ggdc_ci_low_f2 <= ingested_table$ggdc_ci_high_f2))
+stopifnot(all(is.finite(ingested_table$ggdc_delta_gc)))
+prob70_rows <- ingested_table[is.finite(ggdc_prob70_f2)]
+stopifnot(
+  nrow(prob70_rows) == 2L,
+  all(is.finite(prob70_rows$ggdc_prob70_f1)),
+  all(is.finite(prob70_rows$ggdc_prob70_f2)),
+  all(is.finite(prob70_rows$ggdc_prob70_f3))
+)
 
 leaderboard_table <- fread(file.path(eval_dir, "profile_leaderboard.tsv"))
 stopifnot(nrow(leaderboard_table) == 3L)
@@ -813,9 +844,58 @@ stopifnot(nrow(supplement_inventory) == 5L)
 stopifnot("synthetic_low_cov_shared_island.fna" %in% supplement_inventory$fasta_filename)
 
 cat(sprintf(
-  "      GGDC bridge verified: %d star-hub jobs | %d ingested pairs | %d leaderboard profiles | %d supplemental assemblies\n",
+  "      GGDC bridge verified: %d star-hub jobs | %d ingested pairs (15-col prob70 + delta_gc OK) | %d leaderboard profiles | %d supplemental assemblies\n",
   nrow(submission_plan), nrow(ingested_table), nrow(leaderboard_table), nrow(supplement_inventory)
 ))
+RSCRIPT
+
+HUB_TEST_DIR="${OUTPUT_DIR}/dense_hubs_smoke"
+HUB_TEST_GENOMES="${HUB_TEST_DIR}/genomes"
+mkdir -p "${HUB_TEST_GENOMES}"
+FIRST_SYNTH_FASTA="$(find "${SYNTHETIC_DIR}" -maxdepth 1 -name '*.fna' | sort | head -n 1)"
+for stub_name in hub_alpha hub_beta ref_s1 ref_s2 ref_s3 ref_done; do
+  cp "${FIRST_SYNTH_FASTA}" "${HUB_TEST_GENOMES}/${stub_name}.fna"
+done
+Rscript - "${HUB_TEST_DIR}" <<'RSCRIPT'
+suppressPackageStartupMessages({
+  library(data.table)
+})
+hub_test_dir <- commandArgs(trailingOnly = TRUE)[1]
+skani_edges <- data.table(
+  Ref_file = c("hub_alpha.fna", "hub_alpha.fna", "hub_alpha.fna", "hub_alpha.fna", "hub_beta.fna"),
+  Query_file = c("ref_done.fna", "ref_s1.fna", "ref_s2.fna", "ref_s3.fna", "ref_s2.fna"),
+  ANI = c(98.50, 98.40, 95.60, 88.20, 95.10),
+  Align_fraction_ref = c(80.0, 75.0, 62.0, 35.0, 58.0),
+  Align_fraction_query = c(79.0, 74.0, 60.0, 33.0, 55.0)
+)
+fwrite(skani_edges, file.path(hub_test_dir, "mock_skani.tsv"), sep = "\t")
+excluded_df <- data.table(
+  pair_label = "hub_alpha_vs_ref_done",
+  query_fasta = "hub_alpha.fna",
+  ref_fasta = "ref_done.fna",
+  ggdc_d4 = 0.0150
+)
+fwrite(excluded_df, file.path(hub_test_dir, "mock_excluded.tsv"), sep = "\t")
+RSCRIPT
+Rscript "${REPO_ROOT}/02_scripts/R/select_dense_star_hubs.R" \
+  --genome-dir "${HUB_TEST_GENOMES}" \
+  --skani-tsv "${HUB_TEST_DIR}/mock_skani.tsv" \
+  --exclude-filled-tsv "${HUB_TEST_DIR}/mock_excluded.tsv" \
+  --num-hubs 1 \
+  --max-refs-per-hub 3 \
+  --min-af 15 \
+  --out-manifest "${HUB_TEST_DIR}/dense_hubs_manifest.tsv" \
+  --out-summary-json "${HUB_TEST_DIR}/dense_hubs_summary.json"
+Rscript - "${HUB_TEST_DIR}/dense_hubs_manifest.tsv" <<'RSCRIPT'
+suppressPackageStartupMessages(library(data.table))
+hub_manifest <- fread(commandArgs(trailingOnly = TRUE)[1])
+stopifnot(
+  nrow(hub_manifest) == 3L,
+  all(c("hub_id", "stratum", "skani_ani", "skani_af_min") %in% names(hub_manifest)),
+  !("ref_done.fna" %in% c(hub_manifest$query_fasta, hub_manifest$ref_fasta)),
+  all(c("S1_upper_75_98_dddh", "S2_species_boundary", "S3_intragenus_distinct") %in% hub_manifest$stratum)
+)
+cat("      select_dense_star_hubs.R verified: 3 strata covered, excluded pair skipped\n")
 RSCRIPT
 
 echo "[10/10] Exercising unified dddh CLI wrapper (version + all-vs-all + --calibrate-model + --sync-sqlite + --build-tree)..."
@@ -873,8 +953,17 @@ stopifnot(
 stopifnot(
   nrow(wrapper_calibrated) == 10L,
   all(is.finite(wrapper_calibrated$dddh_f2_pct)),
+  all(is.finite(wrapper_calibrated$prob_dddh_ge_70_f2)),
   all(wrapper_calibrated$calibration_status == "EMPIRICAL_BENCHMARK_FIT")
 )
+self_rows <- wrapper_calibrated[query_label == ref_label | d4 <= 0]
+stopifnot(
+  nrow(self_rows) == 5L,
+  all(abs(self_rows$dddh_f2_pct - 100.0) < 1e-6),
+  all(abs(self_rows$prob_dddh_ge_70_f2 - 100.0) < 1e-6)
+)
+nonself_rows <- wrapper_calibrated[d4 > 0 & d4 < 1]
+stopifnot(all(nonself_rows$dddh_f2_pct > 0 & nonself_rows$dddh_f2_pct < 100))
 stopifnot(file.exists(wrapper_matrix_file), file.exists(wrapper_tree_file))
 parsed_tree <- ape::read.tree(wrapper_tree_file)
 stopifnot(length(parsed_tree$tip.label) == 4L, nrow(wrapper_clusters) == 4L)

@@ -28,6 +28,8 @@ work/
 !01_data/ggdc_benchmark/milestone2_benchmark_manifest.tsv
 !01_data/ggdc_benchmark/milestone2_unique_genomes.txt
 !01_data/ggdc_benchmark/milestone2_ggdc_template.tsv
+!01_data/ggdc_benchmark/pilot_8pairs_ggdc_filled.tsv
+!01_data/ggdc_benchmark/milestone2_dense_hubs_manifest.tsv
 
 # OS, editor, and R/Python scratch files
 *~

@@ -29,17 +29,28 @@ Use this register during PI / peer review to ratify engineering defaults and ben
   - `word_size_38`: `29,917 ms` (`25.76x` speedup), all-48 mean $|\Delta d_4| = 0.03562$ (`mean_abs_delta_d0 = 0.06146`), S2 ($n=6$) mean $|\Delta d_4| = 0.00444$ (max `0.01418`).
   - `word_size_46`: `25,707 ms` (`29.98x` speedup), all-48 mean $|\Delta d_4| = 0.03801$ (`mean_abs_delta_d0 = 0.08362`), S2 ($n=6$) mean $|\Delta d_4| = 0.00483$ (max `0.01551`).
   - `engine_nucmer` (`--maxmatch`): `91,402 ms` (`8.43x` speedup), all-48 mean $|\Delta d_4| = 0.05556$ (`mean_abs_delta_d0 = 0.08799`), S2 ($n=6$) mean $|\Delta d_4| = 0.00711$ (max `0.01827`).
-  - **Key Finding:** `blastn --word-size 38` is `3.05x` faster than `nucmer --maxmatch` while staying closer to the `word_size=11` reference across both S2 species-boundary pairs and overall $d_0$/$d_4$ distances. Keep `nucmer` strictly as an optional experimental backend (`--engine nucmer`) and prepare `--word-size 38` vs `28` for Milestone 2 GGDC 3.0 Pareto sign-off.
+  - **Key Finding (`48`-Pair Internal Parity vs. `word_size=11`):** `blastn --word-size 38` is `3.05x` faster than `nucmer --maxmatch` while staying closer to the `word_size=11` reference across both S2 species-boundary pairs and overall $d_0$/$d_4$ distances.
+- **Empirical Evidence (8 Real GGDC 3.0 Pairs — Stage A Micro-Sweep, `02_scripts/tests/run_ggdc_stage_a_microsweep.sh`):**
+  - `w38_btop_exact_aln_len_dust_no` (`blastn --word-size 38 --hsp-len-metric aln_len --trim-mode btop_exact --dust no`, BLAST+ default `2/-3`): achieves near-exact Formula 2 parity against GGDC 3.0 with $d_4$ Pearson $r = 0.999990$, $\text{MAE} = 0.000198$, $\text{RMSE} = 0.000249$, $\max|\Delta d_4| = 0.000425$ ($d_0$ MAE `0.002474`, $d_6$ MAE `0.002180`).
+  - `w38_btop_query_only_mean_dust_soft` (`--hsp-len-metric mean_span --trim-mode btop_query_only --dust "20 64 1" --soft-masking true`): achieves $d_0$ MAE `0.000055`, RMSE `0.000098`, Pearson $r = 1.000000$ ($d_4$ MAE `0.002545`).
+  - Contrast on the same 8 real GGDC 3.0 pairs:
+    - `w38_btop_exact_mean_dust_no` (`mean_span` at `word_size=38`): $d_4$ MAE `0.002727` ($\max = 0.004160$), confirming Formula 2 counts alignment columns (`aln_len`).
+    - `w38_legacy_rew1_pen3_aln_len` (`--blast-arg -reward --blast-arg 1 --blast-arg -penalty --blast-arg -3`): $d_4$ MAE `0.018518` ($\max = 0.045799$), confirming GGDC 3.0 uses BLAST+ `2/-3` rather than legacy `blastall` `1/-3`.
+    - `ref_word_size_46` ($d_4$ MAE `0.007942`), `ref_word_size_28` ($d_4$ MAE `0.008975`), `ref_engine_nucmer` ($d_4$ MAE `0.017121`), and `ref_baseline_w11` (`word_size=11`: $d_4$ MAE `0.029584`, Pearson $r = 0.415511$, $\max|\Delta d_4| = 0.211177$ on `GCA_003243975.1` vs `GCA_003244105.1`, where `word_size=38` reproduced GGDC 3.0's `d0=0.9849, d4=0.0585, d6=0.9858` cleanly).
+  - **Action (`Pending 56-Pair Sign-Off`):** Keep CLI defaults explicit while recommending `--word-size 38 --hsp-len-metric aln_len` (`dust=no` for $d_4$/$d_6$) pending full `n=56` GGDC 3.0 validation.
 
 ## DEC-004: Statistical Calibration & 95% Confidence Interval Scope
-- **Status:** Open — Trimmed-HSP Bootstrapping Implemented (`TODO_VERIFY_FROM_LITERATURE` & `TODO_CONFIRM_WITH_PI`)
+- **Status:** Pilot Empirical Fit (`PILOT_FIT_N8_AWAITING_UPPER_RANGE`) & Bootstrapping Implemented (`TODO_CONFIRM_WITH_PI`)
 - **Decision Needed:**
   1. Locate and verify published GLM parameters from Meier-Kolthoff et al. (2013, *BMC Bioinformatics* 14:60) and Meier-Kolthoff et al. (2022, *Nucl Acids Res* 50:W210–W215).
-  2. Decide whether Milestone 2 production predictions rely on (a) verified literature GLM coefficients, (b) empirical quasi-binomial / spline reverse-calibration against our 48-pair GGDC 3.0 benchmark (`evaluate_sweep_against_ggdc.R` + `calibrate_dddh.R`), or (c) dual reporting of both.
+  2. Decide whether Milestone 2 production predictions rely on (a) verified literature GLM coefficients, (b) empirical `logit(dDDH/100) ~ log(d)` reverse-calibration against our expanding GGDC 3.0 benchmark (`evaluate_sweep_against_ggdc.R` + `calibrate_dddh.R`), or (c) dual reporting of both.
   3. Confirm 95% CI methodology: link-scale Wald/bootstrap intervals vs. GGDC-style empirical error bounds + pure-Rust trimmed-HSP pseudo-bootstrapping (`--bootstrap <N>`).
 - **Empirical Evidence:**
   - **Pure-Rust HSP Bootstrapping (`--bootstrap 100`):** Deterministic `SplitMix64` resampling seeded by 256-bit `pair_id` added only **6 ms** summed CPU time across all 48 real pairs (`32,604 ms` vs `30,358 ms` wall clock with `--word-size 38`); `48/48` point estimates fell inside their 95% percentile CIs (`d4_boot_sd` median `0.000738`, max `0.064954`).
-  - **ROI GGDC 3.0 Submission Plan:** Exact kernelized MVC decomposes all `48` pairs (`59` genomes) into `30` web jobs: `Jobs 1–4` cover `6/6` S2 species-boundary pairs (`12.50%`), `Top 8` cover `18/48` (`37.50%`), and `Top 10` cover `22/48` (`45.83%`).
+  - **Stage B 8-Pair GGDC 3.0 GLM Fit (`w38_btop_exact_aln_len_dust_no`, `calibrate_dddh.R --transform log`):**
+    - Modeling `logit(dDDH/100) ~ log(d)` over interior distances $d \in (0, 1)$ with exact boundary physics ($d \le 0 \implies 100\%$, $d \ge 1 \implies 0\%$) achieves Formula 2 LOO-CV MAE `0.1066%` (`RMSE = 0.1463%`, in-sample MAE `0.0855%`, $\beta_0 = -3.2588, \beta_1 = -1.2366$) vs linear `logit ~ d` LOO-CV MAE `2.6884%` (`RMSE = 3.7020%`, in-sample `1.9995%`). Formula 1 LOO-CV MAE drops from `5.2793%` (linear) to `0.4485%` (log); Formula 3 drops from `5.0448%` (linear) to `0.3667%` (log).
+    - `Prob(DDH >= 70%)` (`prob_dddh_ge_70_f2`) follows a linear-distance logit `logit(P/100) ~ d4` ($\beta_0 = 4.0785, \beta_1 = -77.1419$; in-sample MAE `0.2137%`, LOO-CV MAE `0.3610%`, RMSE `0.5346%`).
+  - **Expanded 633-Genome Panel & Dense 4-Hub Upload Plan:** `skani triangle` across all `633` assemblies (`378` NCBI + `255` lab isolates) yielded `21,464` edges $\ge 70\%$ ANI. Using `02_scripts/R/select_dense_star_hubs.R`, `4` dense star hubs (`01_data/ggdc_benchmark/milestone2_dense_hubs_manifest.tsv`, `04_results/ggdc_upload_bundles_v2/`) cover `48` new unique pairs (`41` genomes) spanning the missing upper `75%–98%` dDDH regime (`S1_upper_75_98_dddh = 16`), `S2_species_boundary = 15`, and `S3_intragenus_distinct = 17` across ANI `[84.23%, 99.89%]` and AF min `[15.71%, 94.90%]`.
 
 ## DEC-005: Operational Definition of "50 Concurrent Batches"
 - **Status:** Verified Locally (`02_scripts/tests/stress_test_50_batches.sh`) (`TODO_CONFIRM_WITH_PI`)

@@ -10,7 +10,7 @@ A reproducible, high-throughput, CLI- and Nextflow-ready genomic distance and di
 - **True GBDP vs. ANIb Window Slicing:** Genomes are **never** shredded into 1,000 bp / 1,020 bp sliding windows (which computes ANIb, not GBDP). Full canonical contigs are aligned reciprocally and trimmed at base-level `BTOP` coordinates (`btop_exact`) or proportional/query-only spans.
 - **Honest Milestone Separation:**
   - **Milestone 1 / 1.5 (Complete):** Deterministic canonical FASTA SHA-256 hashing (`genome_sha256`), symmetric unordered pair primitive (`pair_id`), reciprocal `blastn` and `nucmer --maxmatch` engines, exact `BTOP` greedy-with-trimming, biological QC flags (`qc_flags`), 2D `skani` `(ANI, AF)` prefiltering, pure-Rust `SplitMix64` HSP bootstrapping (`--bootstrap`), unified `dddh` CLI wrapper, SQLite + Apache Parquet caching, FastME trees, and 50-batch Nextflow concurrency.
-  - **Milestone 2 (In Progress):** Empirical benchmarking and quasi-binomial / spline GLM calibration against **GGDC 3.0** across a stratified 48-pair real bacterial panel (59 assemblies). Zero unverified web-server GLM coefficients are hardcoded in the repository.
+  - **Milestone 2 (Pilot Verified n=8; Upper-Range Expansion Queued):** First 8 real GGDC 3.0 results (`01_data/ggdc_benchmark/pilot_8pairs_ggdc_filled.tsv`) yielded near-exact Formula 2 distance parity (`w38_btop_exact_aln_len_dust_no`: $d_4$ $r = 0.999990$, $\text{MAE} = 0.000198$) and `0.1066%` LOO-CV dDDH% MAE under `logit(dDDH/100) ~ log(d)`. A 4-hub upload bundle (`01_data/ggdc_benchmark/milestone2_dense_hubs_manifest.tsv`, curated across 633 genomes via `select_dense_star_hubs.R`) queues 48 additional pairs (`S1_upper_75_98_dddh = 16`, `S2_species_boundary = 15`, `S3_intragenus_distinct = 17`) for final `n=56` GLM sign-off. Zero unverified web-server GLM coefficients are hardcoded.
 
 ---
 
@@ -81,11 +81,12 @@ dddh pair \
   --out results/pair_ab.tsv \
   --manifest results/pair_ab.manifest.json
 
-# 3. Query one assembly against a genome folder using fast BLAST+ word_size=38 + skani prefiltering
+# 3. Query one assembly against a genome folder using GGDC 3.0-aligned BLAST+ parameters + skani prefiltering
 dddh query \
   --query isolate.fna \
   --targets reference_dir/ \
   --word-size 38 \
+  --hsp-len-metric aln_len \
   --prefilter-ani 80.0 \
   --prefilter-af 10.0 \
   --jobs 8 \
@@ -129,25 +130,35 @@ nextflow run 02_scripts/workflows/dddh_pipeline.nf \
 ### GGDC 3.0 Benchmark & Calibration Bridge (Milestone 2)
 
 ```bash
-# Step A: Compute ROI-prioritized star-hub GGDC 3.0 upload bundles (1 query vs <=75 references)
+# Step A1 (Large Inventories): Select 3-5 dense star-hub GGDC 3.0 jobs from a skani triangle scan
+Rscript 02_scripts/R/select_dense_star_hubs.R \
+  --genome-dir 01_data/bacterial_genomes \
+  --skani-tsv 04_results/benchmark_selection_v2/skani_all_genomes_v2.tsv \
+  --exclude-filled-tsv 01_data/ggdc_benchmark/pilot_8pairs_ggdc_filled.tsv \
+  --num-hubs 4 --max-refs-per-hub 12 \
+  --out-manifest 01_data/ggdc_benchmark/milestone2_dense_hubs_manifest.tsv
+
+# Step A2: Build GGDC 3.0 star-hub upload bundles (1 query vs <=75 references; Ctrl+A in references/)
 Rscript 02_scripts/R/prepare_ggdc_submissions.R \
-  --manifest-in 01_data/ggdc_benchmark/milestone2_benchmark_manifest.tsv \
-  --out-dir 04_results/ggdc_upload_bundles
+  --manifest-in 01_data/ggdc_benchmark/milestone2_dense_hubs_manifest.tsv \
+  --out-dir 04_results/ggdc_upload_bundles_v2
 
-# Step B: Ingest GGDC 3.0 emailed CSV tables -> milestone2_ggdc_filled.tsv
+# Step B: Ingest 15-column GGDC 3.0 CSV exports -> filled benchmark TSV
 Rscript 02_scripts/R/ingest_ggdc_results.R \
-  --ggdc-csv-dir 01_data/ggdc_benchmark/ggdc_raw_csvs \
+  --ggdc-csv-dir 04_results/ggdc_results \
   --manifest-in 01_data/ggdc_benchmark/milestone2_benchmark_manifest.tsv \
-  --local-tsv 04_results/benchmark_selection/sweep_profiles/baseline.tsv \
-  --out-tsv 01_data/ggdc_benchmark/milestone2_ggdc_filled.tsv \
-  --require-complete
+  --local-tsv 04_results/benchmark_selection/sweep_profiles/word_size_38.tsv \
+  --matched-only \
+  --out-tsv 01_data/ggdc_benchmark/pilot_8pairs_ggdc_filled.tsv
 
-# Step C: Score parameter sweep profiles on Pareto frontier (accuracy vs speed) & fit final GLM
-Rscript 02_scripts/R/evaluate_sweep_against_ggdc.R \
-  --ggdc-filled-tsv 01_data/ggdc_benchmark/milestone2_ggdc_filled.tsv \
-  --profiles-dir 04_results/benchmark_selection/sweep_profiles \
-  --out-dir 04_results/ggdc_profile_evaluation \
-  --cv-mode loo
+# Step C: Score parameter sweep profiles (Stage A) & fit log-distance GLMs + Prob(DDH >= 70%) (Stage B)
+bash 02_scripts/tests/run_ggdc_stage_a_microsweep.sh --jobs 8
+Rscript 02_scripts/R/calibrate_dddh.R \
+  --mode fit --transform log --calibration-label PILOT_FIT_N8_AWAITING_UPPER_RANGE \
+  --local-tsv 04_results/ggdc_pilot_eval/profiles/w38_btop_exact_aln_len_dust_no.tsv \
+  --benchmark-tsv 01_data/ggdc_benchmark/pilot_8pairs_ggdc_filled.tsv \
+  --model-rds 04_results/ggdc_pilot_eval/pilot_8pairs_glm.rds \
+  --out-json 04_results/ggdc_pilot_eval/pilot_8pairs_glm_fit.json
 ```
 
 ---
@@ -166,6 +177,10 @@ Evaluated across a clade-balanced **48-pair stratified real bacterial panel** (*
 | `engine_nucmer` (`nucmer --maxmatch`, `interval_proportional`) | 91,402 | 8.43x | 1,220,656 | 0.05556 | 0.08799 | 0.00711 | 0.01827 |
 
 Additional verified runtime metrics:
+- **8-Pair Real GGDC 3.0 Pilot Verification (Stage A & Stage B):**
+  - *Stage A (Distance Parity):* `w38_btop_exact_aln_len_dust_no` (`--word-size 38 --hsp-len-metric aln_len --trim-mode btop_exact --dust no`, BLAST+ default `2/-3`) reproduced GGDC 3.0 Formula 2 ($d_4$) with Pearson $r = 0.999990$, $\text{MAE} = 0.000198$, $\text{RMSE} = 0.000249$, $\max|\Delta d_4| = 0.000425$ (vs `word_size=11` MAE `0.029584` / max `0.211177` and legacy `-1/-3` MAE `0.018518`). `w38_btop_query_only_mean_dust_soft` matched Formula 1 ($d_0$) with $\text{MAE} = 0.000055$ ($r = 1.000000$).
+  - *Stage B (GLM Calibration, `PILOT_FIT_N8_AWAITING_UPPER_RANGE`):* `logit(dDDH/100) ~ log(d)` (interior $(0,1)$ fit + exact boundary physics `d <= 0 -> 100%`, `d >= 1 -> 0%`) achieved Formula 2 LOO-CV MAE `0.1066%` (RMSE `0.1463%`, in-sample `0.0855%`) vs `2.6884%` for linear `logit ~ d`, while linear-logit `prob_dddh_ge_70_f2` achieved LOO-CV MAE `0.3610%`.
+  - *Upper-Range 4-Hub Expansion (`633` genomes scanned with `skani` in `8.08 s`):* `01_data/ggdc_benchmark/milestone2_dense_hubs_manifest.tsv` queues `48` pairs across `41` genomes (`16` S1 upper `97.5%–99.89%` ANI, `15` S2 boundary, `17` S3 distinct) in `4` GGDC 3.0 star-hub jobs.
 - **Pure-Rust HSP Bootstrapping (`--bootstrap 100`):** Added **6 ms** summed bootstrap CPU time across all 48 pairs (`30,358 ms` vs `32,604 ms` wall clock with `--word-size 38`); `48/48` point estimates fell inside their 95% empirical intervals (`d4_boot_sd` median `0.000738`, max `0.064954`).
 - **50-Batch Concurrent Shared-Cache Stress Test (`02_scripts/tests/stress_test_50_batches.sh`):** Executed 50 overlapping 4-pair batches (**200** total pair evaluations spanning **55** unique pairs from **12** genomes, `maxForks = 20`, `--word-size 38 --bootstrap 100`) in **22.402 s** wall clock (`527,048 KB` Nextflow Peak RSS), achieving a `44%` (`88/200`) cache-hit rate across overlapping waves with **0** corrupted JSONs (`55/55` valid), **0** incomplete BLASTDB dirs (`12/12` `.ready`), **0** leftover `.tmp.*` files, **0.0** spread across duplicate evaluations, and **50/50** SQLite run records synced cleanly.
 

@@ -479,6 +479,7 @@ checklist_lines <- c(
     NULL
   },
   "- Priority ordering: `S2` species-boundary hubs first, then largest multi-reference star hubs (`n_references` DESC), then smallest upload footprint (`total_upload_mb` ASC).",
+  "- **GGDC 3.0 Upload Tip (1 Query vs Multiple References):** For each `job_*` folder, upload the single file in `query/` as **Query Genome**, then multi-select **all** files inside `references/` (`Ctrl+A`, up to 75 per submission) as **Reference Genomes** so GGDC evaluates the entire star hub in one run.",
   if (length(roi_milestone_lines) > 0L) c("- Cumulative ROI milestones:", roi_milestone_lines) else NULL,
   "",
   "## Submission Jobs",

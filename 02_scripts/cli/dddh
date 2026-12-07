@@ -109,6 +109,7 @@ CORE dddh-core ALIGNMENT & QC FLAGS (passed straight through):
   --dust <yes|no|params>          BLAST dust filter (default: no)
   --soft-masking <true|false>     BLAST soft masking (default: false)
   --max-target-seqs <N>           BLAST max_target_seqs (default: 100000)
+  --blast-arg <token>             Extra token forwarded to blastn (repeatable)
 HELP_TEXT
 }
 
