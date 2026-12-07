@@ -1,0 +1,363 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# dddh — Unified CLI wrapper orchestrating dddh-core (Rust GBDP engine) and R downstream
+# calibration (calibrate_dddh.R), SQLite/Parquet sync (cache_store.R), and FastME trees (cluster_and_tree.R).
+
+WRAPPER_VERSION="0.1.0"
+
+resolve_script_path() {
+  local candidate_path="${BASH_SOURCE[0]}"
+  while [[ -L "${candidate_path}" ]]; do
+    local link_directory
+    link_directory="$(cd -P "$(dirname "${candidate_path}")" && pwd)"
+    local link_target
+    link_target="$(readlink "${candidate_path}")"
+    if [[ "${link_target}" == /* ]]; then
+      candidate_path="${link_target}"
+    else
+      candidate_path="${link_directory}/${link_target}"
+    fi
+  done
+  local resolved_directory
+  resolved_directory="$(cd -P "$(dirname "${candidate_path}")" && pwd)"
+  echo "${resolved_directory}/$(basename "${candidate_path}")"
+}
+
+resolve_repo_root() {
+  if [[ -n "${DDDH_REPO_ROOT:-}" && -f "${DDDH_REPO_ROOT}/02_scripts/R/cache_store.R" ]]; then
+    echo "${DDDH_REPO_ROOT}"
+    return 0
+  fi
+  local resolved_script
+  resolved_script="$(resolve_script_path)"
+  local script_parent_root
+  script_parent_root="$(cd "$(dirname "${resolved_script}")/../.." && pwd)"
+  if [[ -f "${script_parent_root}/02_scripts/R/cache_store.R" ]]; then
+    echo "${script_parent_root}"
+    return 0
+  fi
+  if [[ -f "$(pwd)/02_scripts/R/cache_store.R" ]]; then
+    pwd
+    return 0
+  fi
+  echo "ERROR: Cannot locate dDDH_tool R scripts directory (02_scripts/R/cache_store.R). Symlink 02_scripts/cli/dddh into \$CONDA_PREFIX/bin/dddh or set DDDH_REPO_ROOT." >&2
+  return 1
+}
+
+resolve_dddh_core_binary() {
+  local repository_root="$1"
+  local caller_dir
+  caller_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ -x "${caller_dir}/dddh-core" ]]; then
+    echo "${caller_dir}/dddh-core"
+    return 0
+  fi
+  if command -v dddh-core >/dev/null 2>&1; then
+    command -v dddh-core
+    return 0
+  fi
+  local cargo_release_binary="${repository_root}/02_scripts/core_rust/target/release/dddh-core"
+  if [[ -x "${cargo_release_binary}" ]]; then
+    echo "${cargo_release_binary}"
+    return 0
+  fi
+  echo "ERROR: Could not locate 'dddh-core' binary in caller dir, PATH, or target/release." >&2
+  return 1
+}
+
+print_wrapper_help() {
+  cat <<'HELP_TEXT'
+dddh — Local GBDP Formula 2 (d4)-based dDDH Estimator (Unified CLI)
+
+USAGE:
+  dddh pair --fasta-a <A> --fasta-b <B> --out <tsv> [OPTIONS]
+  dddh query --query <A> --targets <dir|list> --out <tsv> [OPTIONS]
+  dddh all-vs-all --inputs <dir|list> [--include-self] --out <tsv> [OPTIONS]
+  dddh batch --manifest-in <pairs.tsv> --out <tsv> [OPTIONS]
+  dddh parse-hsps --hsp-tsv-ab <tsv1> --hsp-tsv-ba <tsv2> --len-a <N> --len-b <M> [OPTIONS]
+  dddh version
+
+HIGH-LEVEL WORKFLOW POST-PROCESSING FLAGS (handled after dddh-core finishes):
+  --calibrate-model <model.rds>   Run calibrate_dddh.R (--mode predict) -> <out_stem>_calibrated.tsv
+  --sync-sqlite <db.sqlite>       Sync TSV + run manifest via cache_store.R into SQLite
+  --parquet-out <file.parquet>    Export deduplicated cache table to Parquet (requires --sync-sqlite)
+  --build-tree                    Run cluster_and_tree.R -> <out_stem>_{d4_matrix.tsv,fastme_tree.nwk,d4_clusters.tsv}
+  --d4-cutoff <float>             Clustering distance threshold for --build-tree (default: 0.06)
+  --low-cov-d4-action <mode>      Low-coverage action for --build-tree: mask_to_one (default) | warn_only | error
+
+CORE dddh-core ALIGNMENT & QC FLAGS (passed straight through):
+  --manifest <json>               Write run_manifest.json
+  --cache-dir <dir>               Cache root (default: 04_results/cache)
+  --hsp-cache-dir <dir>           Optional directional raw HSP cache directory
+  --no-cache                      Disable persistent pair & BLASTDB caches
+  --jobs <N>                      Concurrent pair workers (default: 1)
+  --engine <blastn|nucmer>        Alignment engine (default: blastn)
+  --bootstrap <N>                 GBDP trimmed-HSP bootstrap replicates (default: 0)
+  --threads-per-blast <N>         Threads per alignment worker (default: 1)
+  --trim-mode <mode>              btop_exact (default) | btop_query_only | interval_proportional | interval_query_only | greedy_drop
+  --hsp-len-metric <metric>       mean_span (default) | query_span | aln_len
+  --min-hsp-len <bp>              Minimum surviving segment length (default: 1)
+  --min-mean-cov <float>          Mean coverage QC threshold (default: 0.05)
+  --min-hsp-total-bp <N>          Optional trimmed HSP bp floor for LOW_COVERAGE_D4_UNRELIABLE (default: 0)
+  --ani                           Run skani and append skani_ani, skani_af_query, skani_af_ref columns
+  --prefilter-ani <float>         Skip alignment below skani ANI cutoff (default: 0.0)
+  --prefilter-af <float>          Skip alignment below min(skani_af_query, skani_af_ref) cutoff (default: 0.0)
+  --task <blastn>                 BLAST task (default: blastn)
+  --evalue <val>                  BLAST evalue threshold (default: 10)
+  --word-size <N>                 BLAST word size override (e.g. 38 for ~26x speedup)
+  --dust <yes|no|params>          BLAST dust filter (default: no)
+  --soft-masking <true|false>     BLAST soft masking (default: false)
+  --max-target-seqs <N>           BLAST max_target_seqs (default: 100000)
+HELP_TEXT
+}
+
+print_versions() {
+  local repository_root
+  repository_root="$(resolve_repo_root)"
+  local core_binary
+  core_binary="$(resolve_dddh_core_binary "${repository_root}")"
+
+  local core_version
+  core_version="$("${core_binary}" --help 2>&1 | head -n 1 || echo "unknown")"
+
+  local blastn_version="not found"
+  if command -v blastn >/dev/null 2>&1; then
+    blastn_version="$(blastn -version 2>&1 | head -n 1 || echo "unknown")"
+  fi
+
+  local makeblastdb_version="not found"
+  if command -v makeblastdb >/dev/null 2>&1; then
+    makeblastdb_version="$(makeblastdb -version 2>&1 | head -n 1 || echo "unknown")"
+  fi
+
+  local skani_version="not found"
+  if command -v skani >/dev/null 2>&1; then
+    skani_version="$(skani --version 2>&1 | head -n 1 || echo "unknown")"
+  fi
+
+  local nucmer_version="not found"
+  if command -v nucmer >/dev/null 2>&1; then
+    nucmer_version="$(nucmer --version 2>&1 | grep -v '^[[:space:]]*$' | head -n 1 || echo "unknown")"
+  fi
+
+  local r_version="not found"
+  if command -v Rscript >/dev/null 2>&1; then
+    r_version="$(Rscript --version 2>&1 | head -n 1 || echo "unknown")"
+  fi
+
+  local nextflow_version="not found"
+  if command -v nextflow >/dev/null 2>&1; then
+    nextflow_version="$(nextflow -version 2>&1 | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^[[:space:]]+//; s/[[:space:]]+$//' || echo "unknown")"
+  fi
+
+  echo "dddh wrapper ${WRAPPER_VERSION} (repo: ${repository_root})"
+  echo "dddh-core:    ${core_version}"
+  echo "blastn:       ${blastn_version}"
+  echo "makeblastdb:  ${makeblastdb_version}"
+  echo "skani:        ${skani_version}"
+  echo "nucmer:       ${nucmer_version}"
+  echo "R:            ${r_version}"
+  echo "nextflow:     ${nextflow_version}"
+}
+
+if [[ $# -eq 0 ]]; then
+  print_wrapper_help
+  exit 0
+fi
+
+SUBCOMMAND="$1"
+shift
+
+case "${SUBCOMMAND}" in
+  -h|--help|help)
+    print_wrapper_help
+    exit 0
+    ;;
+  version|-V|--version)
+    print_versions
+    exit 0
+    ;;
+  parse-hsps)
+    REPO_ROOT="$(resolve_repo_root)"
+    DDDH_CORE_BIN="$(resolve_dddh_core_binary "${REPO_ROOT}")"
+    exec "${DDDH_CORE_BIN}" parse-hsps "$@"
+    ;;
+  pair|query|all-vs-all|batch)
+    ;;
+  *)
+    echo "ERROR: Unknown dddh subcommand '${SUBCOMMAND}'. Run 'dddh --help' for usage." >&2
+    exit 1
+    ;;
+esac
+
+REPO_ROOT="$(resolve_repo_root)"
+DDDH_CORE_BIN="$(resolve_dddh_core_binary "${REPO_ROOT}")"
+R_SCRIPTS_DIR="${REPO_ROOT}/02_scripts/R"
+
+CALIBRATE_MODEL_RDS=""
+SYNC_SQLITE_PATH=""
+PARQUET_OUT_PATH=""
+BUILD_TREE_ENABLED=0
+TREE_D4_CUTOFF="0.06"
+TREE_LOW_COV_ACTION="mask_to_one"
+
+OUTPUT_TSV_PATH=""
+USER_MANIFEST_JSON=""
+MIN_MEAN_COV_VAL="0.05"
+PREFILTER_ANI_VAL="0.0"
+PREFILTER_AF_VAL="0.0"
+CORE_ARGS=()
+
+require_flag_value() {
+  local flag_label="$1"
+  local remaining_count="$2"
+  if [[ "${remaining_count}" -lt 2 ]]; then
+    echo "ERROR: Missing value after ${flag_label}" >&2
+    exit 1
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      print_wrapper_help
+      exit 0
+      ;;
+    --calibrate-model)
+      require_flag_value "$1" "$#"
+      CALIBRATE_MODEL_RDS="$2"
+      shift 2
+      ;;
+    --sync-sqlite)
+      require_flag_value "$1" "$#"
+      SYNC_SQLITE_PATH="$2"
+      shift 2
+      ;;
+    --parquet-out)
+      require_flag_value "$1" "$#"
+      PARQUET_OUT_PATH="$2"
+      shift 2
+      ;;
+    --build-tree)
+      BUILD_TREE_ENABLED=1
+      shift
+      ;;
+    --d4-cutoff)
+      require_flag_value "$1" "$#"
+      TREE_D4_CUTOFF="$2"
+      shift 2
+      ;;
+    --low-cov-d4-action)
+      require_flag_value "$1" "$#"
+      TREE_LOW_COV_ACTION="$2"
+      shift 2
+      ;;
+    --out)
+      require_flag_value "$1" "$#"
+      OUTPUT_TSV_PATH="$2"
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --manifest)
+      require_flag_value "$1" "$#"
+      USER_MANIFEST_JSON="$2"
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --min-mean-cov)
+      require_flag_value "$1" "$#"
+      MIN_MEAN_COV_VAL="$2"
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --prefilter-ani)
+      require_flag_value "$1" "$#"
+      PREFILTER_ANI_VAL="$2"
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --prefilter-af)
+      require_flag_value "$1" "$#"
+      PREFILTER_AF_VAL="$2"
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    *)
+      CORE_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [[ -n "${PARQUET_OUT_PATH}" && -z "${SYNC_SQLITE_PATH}" ]]; then
+  echo "ERROR: --parquet-out requires --sync-sqlite <db.sqlite>." >&2
+  exit 1
+fi
+
+if [[ -n "${CALIBRATE_MODEL_RDS}" || -n "${SYNC_SQLITE_PATH}" || "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
+  if [[ -z "${OUTPUT_TSV_PATH}" ]]; then
+    echo "ERROR: --out <tsv> is required when using --calibrate-model, --sync-sqlite, or --build-tree." >&2
+    exit 1
+  fi
+fi
+
+TEMP_MANIFEST_JSON=""
+cleanup_temp_manifest() {
+  if [[ -n "${TEMP_MANIFEST_JSON}" && -f "${TEMP_MANIFEST_JSON}" ]]; then
+    rm -f "${TEMP_MANIFEST_JSON}"
+  fi
+}
+trap cleanup_temp_manifest EXIT
+
+EFFECTIVE_MANIFEST_JSON="${USER_MANIFEST_JSON}"
+if [[ -n "${SYNC_SQLITE_PATH}" && -z "${USER_MANIFEST_JSON}" ]]; then
+  TEMP_MANIFEST_JSON="${OUTPUT_TSV_PATH}.manifest.tmp.$$.json"
+  CORE_ARGS+=(--manifest "${TEMP_MANIFEST_JSON}")
+  EFFECTIVE_MANIFEST_JSON="${TEMP_MANIFEST_JSON}"
+fi
+
+"${DDDH_CORE_BIN}" "${SUBCOMMAND}" "${CORE_ARGS[@]}"
+
+OUTPUT_STEM="${OUTPUT_TSV_PATH%.tsv}"
+if [[ "${OUTPUT_STEM}" == "${OUTPUT_TSV_PATH}" ]]; then
+  OUTPUT_STEM="${OUTPUT_TSV_PATH}"
+fi
+
+if [[ -n "${CALIBRATE_MODEL_RDS}" ]]; then
+  Rscript "${R_SCRIPTS_DIR}/calibrate_dddh.R" \
+    --mode predict \
+    --local-tsv "${OUTPUT_TSV_PATH}" \
+    --model-rds "${CALIBRATE_MODEL_RDS}" \
+    --out-tsv "${OUTPUT_STEM}_calibrated.tsv"
+fi
+
+if [[ -n "${SYNC_SQLITE_PATH}" ]]; then
+  CACHE_STORE_ARGS=(
+    --tsv "${OUTPUT_TSV_PATH}"
+    --manifest "${EFFECTIVE_MANIFEST_JSON}"
+    --sqlite "${SYNC_SQLITE_PATH}"
+  )
+  if [[ -n "${PARQUET_OUT_PATH}" ]]; then
+    CACHE_STORE_ARGS+=(--parquet-out "${PARQUET_OUT_PATH}")
+  fi
+  Rscript "${R_SCRIPTS_DIR}/cache_store.R" "${CACHE_STORE_ARGS[@]}"
+fi
+
+if [[ "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
+  TREE_ARGS=(
+    --tsv "${OUTPUT_TSV_PATH}"
+    --metric d4
+    --d4-cutoff "${TREE_D4_CUTOFF}"
+    --min-mean-cov "${MIN_MEAN_COV_VAL}"
+    --low-cov-d4-action "${TREE_LOW_COV_ACTION}"
+    --matrix-out "${OUTPUT_STEM}_d4_matrix.tsv"
+    --tree-out "${OUTPUT_STEM}_fastme_tree.nwk"
+    --clusters-out "${OUTPUT_STEM}_d4_clusters.tsv"
+  )
+  PREFILTER_ACTIVE="$(awk -v ani_cutoff="${PREFILTER_ANI_VAL}" -v af_cutoff="${PREFILTER_AF_VAL}" 'BEGIN { print ((ani_cutoff + 0.0) > 0.0 || (af_cutoff + 0.0) > 0.0) ? "1" : "0" }')"
+  if [[ "${PREFILTER_ACTIVE}" == "1" ]]; then
+    TREE_ARGS+=(--prefilter-fill-dist 1.0)
+  fi
+  Rscript "${R_SCRIPTS_DIR}/cluster_and_tree.R" "${TREE_ARGS[@]}"
+fi

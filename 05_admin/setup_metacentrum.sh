@@ -55,13 +55,15 @@ fi
 echo "[2/4] Building release dddh-core with $(cargo --version)..."
 (cd "${RUST_DIR}" && cargo test --release && cargo build --release)
 
-echo "[3/4] Installing dddh-core into ${ENV_NAME}/bin..."
+echo "[3/4] Installing dddh-core and dddh wrapper into ${ENV_NAME}/bin..."
 TARGET_PREFIX="$("${SOLVER_BIN}" run -n "${ENV_NAME}" bash -c 'echo "${CONDA_PREFIX}"')"
 if [[ -z "${TARGET_PREFIX}" || ! -d "${TARGET_PREFIX}/bin" ]]; then
   echo "ERROR: Failed locating CONDA_PREFIX for '${ENV_NAME}'." >&2
   exit 1
 fi
 install -m 0755 "${RUST_DIR}/target/release/dddh-core" "${TARGET_PREFIX}/bin/dddh-core"
+chmod 0755 "${REPO_ROOT}/02_scripts/cli/dddh"
+ln -sf "${REPO_ROOT}/02_scripts/cli/dddh" "${TARGET_PREFIX}/bin/dddh"
 
 echo "[4/4] Running strict-env verification suite inside '${ENV_NAME}'..."
 "${SOLVER_BIN}" run -n "${ENV_NAME}" bash "${REPO_ROOT}/02_scripts/tests/run_tests.sh" --strict-env

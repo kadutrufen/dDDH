@@ -18,17 +18,18 @@ SYNTHETIC_DIR="${REPO_ROOT}/01_data/synthetic"
 OUTPUT_DIR="${REPO_ROOT}/04_results/smoke_test"
 
 if [[ "${STRICT_ENV}" -eq 1 ]]; then
-  echo "[1/9] Strict environment mode enabled (no external conda/mamba fallback paths)"
+  echo "[1/10] Strict environment mode enabled (no external conda/mamba fallback paths)"
   unset BLASTN_BIN MAKEBLASTDB_BIN NUCMER_BIN SKANI_BIN || true
-  for required_command in dddh-core blastn makeblastdb nucmer skani Rscript sqlite3 nextflow java; do
+  for required_command in dddh dddh-core blastn makeblastdb nucmer skani Rscript sqlite3 nextflow java; do
     if ! command -v "${required_command}" >/dev/null 2>&1; then
       echo "FAIL (--strict-env): '${required_command}' not found on active PATH" >&2
       exit 1
     fi
   done
   DDDH_BIN="$(command -v dddh-core)"
+  DDDH_WRAPPER_BIN="$(command -v dddh)"
   if [[ -n "${CONDA_PREFIX:-}" ]]; then
-    for required_command in dddh-core blastn makeblastdb nucmer skani; do
+    for required_command in dddh dddh-core blastn makeblastdb nucmer skani; do
       resolved_binary="$(command -v "${required_command}")"
       if [[ "${resolved_binary}" != "${CONDA_PREFIX}/bin/${required_command}" ]]; then
         echo "FAIL (--strict-env): '${required_command}' resolved to '${resolved_binary}' instead of '${CONDA_PREFIX}/bin/${required_command}'" >&2
@@ -37,6 +38,7 @@ if [[ "${STRICT_ENV}" -eq 1 ]]; then
     done
   fi
   echo "      CONDA_PREFIX: ${CONDA_PREFIX:-unset}"
+  echo "      dddh:         ${DDDH_WRAPPER_BIN}"
   echo "      dddh-core:    ${DDDH_BIN}"
   echo "      blastn:       $(command -v blastn)"
   echo "      nucmer:       $(command -v nucmer)"
@@ -69,14 +71,16 @@ else
   export NUCMER_BIN="${NUCMER_BIN:-$(resolve_binary_path nucmer)}"
   export SKANI_BIN="${SKANI_BIN:-$(resolve_binary_path skani)}"
   DDDH_BIN="${RUST_DIR}/target/release/dddh-core"
-  echo "[1/9] Resolved binaries:"
+  DDDH_WRAPPER_BIN="${REPO_ROOT}/02_scripts/cli/dddh"
+  echo "[1/10] Resolved binaries:"
+  echo "      dddh:        ${DDDH_WRAPPER_BIN}"
   echo "      blastn:      ${BLASTN_BIN}"
   echo "      makeblastdb: ${MAKEBLASTDB_BIN}"
   echo "      nucmer:      ${NUCMER_BIN}"
   echo "      skani:       ${SKANI_BIN}"
 fi
 
-echo "[2/9] Running Rust unit tests..."
+echo "[2/10] Running Rust unit tests..."
 if command -v cargo >/dev/null 2>&1 || [[ -x "${HOME}/.cargo/bin/cargo" ]]; then
   CARGO_BIN="$(command -v cargo 2>/dev/null || echo "${HOME}/.cargo/bin/cargo")"
   (cd "${RUST_DIR}" && "${CARGO_BIN}" test --release)
@@ -811,6 +815,81 @@ stopifnot("synthetic_low_cov_shared_island.fna" %in% supplement_inventory$fasta_
 cat(sprintf(
   "      GGDC bridge verified: %d star-hub jobs | %d ingested pairs | %d leaderboard profiles | %d supplemental assemblies\n",
   nrow(submission_plan), nrow(ingested_table), nrow(leaderboard_table), nrow(supplement_inventory)
+))
+RSCRIPT
+
+echo "[10/10] Exercising unified dddh CLI wrapper (version + all-vs-all + --calibrate-model + --sync-sqlite + --build-tree)..."
+"${DDDH_WRAPPER_BIN}" version > "${OUTPUT_DIR}/dddh_version.txt"
+for expected_tool in dddh-core blastn skani nucmer "R:" nextflow; do
+  if ! grep -qF "${expected_tool}" "${OUTPUT_DIR}/dddh_version.txt"; then
+    echo "FAIL: 'dddh version' missing expected component '${expected_tool}'" >&2
+    cat "${OUTPUT_DIR}/dddh_version.txt" >&2
+    exit 1
+  fi
+done
+
+"${DDDH_WRAPPER_BIN}" all-vs-all \
+  --inputs "${SYNTHETIC_DIR}" \
+  --include-self \
+  --ani \
+  --bootstrap 100 \
+  --no-cache \
+  --jobs 4 \
+  --out "${OUTPUT_DIR}/wrapper_ava.tsv" \
+  --calibrate-model "${OUTPUT_DIR}/mock_glm_model.rds" \
+  --sync-sqlite "${OUTPUT_DIR}/wrapper_cache.sqlite" \
+  --parquet-out "${OUTPUT_DIR}/wrapper_cache.parquet" \
+  --build-tree \
+  --d4-cutoff 0.06
+
+if find "${OUTPUT_DIR}" -maxdepth 1 -name '*.manifest.tmp.*' | grep -q .; then
+  echo "FAIL: leftover temporary manifest file created by dddh wrapper" >&2
+  exit 1
+fi
+
+Rscript - "${OUTPUT_DIR}" <<'RSCRIPT'
+suppressPackageStartupMessages({
+  library(data.table)
+  library(DBI)
+  library(RSQLite)
+  library(arrow)
+  library(ape)
+})
+
+output_dir <- commandArgs(trailingOnly = TRUE)[1]
+wrapper_tsv <- fread(file.path(output_dir, "wrapper_ava.tsv"))
+wrapper_calibrated <- fread(file.path(output_dir, "wrapper_ava_calibrated.tsv"))
+wrapper_matrix_file <- file.path(output_dir, "wrapper_ava_d4_matrix.tsv")
+wrapper_tree_file <- file.path(output_dir, "wrapper_ava_fastme_tree.nwk")
+wrapper_clusters <- fread(file.path(output_dir, "wrapper_ava_d4_clusters.tsv"))
+wrapper_parquet <- arrow::read_parquet(file.path(output_dir, "wrapper_cache.parquet"))
+
+stopifnot(
+  nrow(wrapper_tsv) == 10L,
+  all(c("skani_ani", "d4_boot_low", "d4_boot_high", "d4_boot_sd") %in% names(wrapper_tsv)),
+  all(is.finite(wrapper_tsv$d4_boot_low)),
+  all(wrapper_tsv$d4_boot_low <= wrapper_tsv$d4 & wrapper_tsv$d4 <= wrapper_tsv$d4_boot_high)
+)
+stopifnot(
+  nrow(wrapper_calibrated) == 10L,
+  all(is.finite(wrapper_calibrated$dddh_f2_pct)),
+  all(wrapper_calibrated$calibration_status == "EMPIRICAL_BENCHMARK_FIT")
+)
+stopifnot(file.exists(wrapper_matrix_file), file.exists(wrapper_tree_file))
+parsed_tree <- ape::read.tree(wrapper_tree_file)
+stopifnot(length(parsed_tree$tip.label) == 4L, nrow(wrapper_clusters) == 4L)
+stopifnot(nrow(wrapper_parquet) == 6L)
+
+sqlite_connection <- dbConnect(SQLite(), file.path(output_dir, "wrapper_cache.sqlite"))
+on.exit(dbDisconnect(sqlite_connection), add = TRUE)
+sqlite_pairs <- dbGetQuery(sqlite_connection, "SELECT COUNT(*) AS row_count FROM pair_distances")$row_count[1]
+sqlite_runs <- dbGetQuery(sqlite_connection, "SELECT COUNT(*) AS row_count FROM runs")$row_count[1]
+sqlite_genomes <- dbGetQuery(sqlite_connection, "SELECT COUNT(*) AS row_count FROM genomes")$row_count[1]
+stopifnot(sqlite_pairs == 6L, sqlite_runs == 1L, sqlite_genomes == 3L)
+
+cat(sprintf(
+  "      Unified dddh CLI verified: 10 pairs calibrated | SQLite (pairs=%d, runs=%d, genomes=%d) | FastME (%d tips)\n",
+  sqlite_pairs, sqlite_runs, sqlite_genomes, length(parsed_tree$tip.label)
 ))
 RSCRIPT
 
