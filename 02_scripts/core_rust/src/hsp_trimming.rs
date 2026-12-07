@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use crate::sha256_digest::sha256_str;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrimMode {
     BtopExact,
@@ -885,6 +887,7 @@ pub struct DirectionalStats {
     pub identical_bases_sum: f64,
     pub query_covered_bases: u64,
     pub subject_covered_bases: u64,
+    pub trimmed_segments: Vec<(f64, f64)>,
 }
 
 pub fn resolve_overlaps(
@@ -919,6 +922,7 @@ pub fn resolve_overlaps(
     let mut trimmed_hsp_count = 0usize;
     let mut trimmed_length_sum = 0.0f64;
     let mut identical_bases_sum = 0.0f64;
+    let mut trimmed_segments: Vec<(f64, f64)> = Vec::new();
 
     for hsp_record in sorted_hsps {
         let claimed_query_intervals = claimed_query_map
@@ -1012,6 +1016,7 @@ pub fn resolve_overlaps(
             trimmed_hsp_count += 1;
             trimmed_length_sum += segment_length;
             identical_bases_sum += clamped_identities;
+            trimmed_segments.push((segment_length, clamped_identities));
         }
     }
 
@@ -1031,6 +1036,7 @@ pub fn resolve_overlaps(
         identical_bases_sum,
         query_covered_bases,
         subject_covered_bases,
+        trimmed_segments,
     })
 }
 
@@ -1109,6 +1115,255 @@ pub fn compute_gbdp_distances(
         second_genome_coverage,
         mean_coverage,
         hsp_identity_percentage,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BootstrapMetrics {
+    pub d0_boot_low: f64,
+    pub d0_boot_high: f64,
+    pub d4_boot_low: f64,
+    pub d4_boot_high: f64,
+    pub d4_boot_sd: f64,
+    pub d6_boot_low: f64,
+    pub d6_boot_high: f64,
+}
+
+/// Pure-std deterministic SplitMix64 PRNG seeded from the canonical 256-bit `pair_id`.
+struct SplitMix64 {
+    internal_state: u64,
+}
+
+impl SplitMix64 {
+    fn from_pair_identifier(pair_identifier: &str) -> Self {
+        let canonical_hex = if pair_identifier.len() == 64
+            && pair_identifier
+                .bytes()
+                .all(|byte_val| byte_val.is_ascii_hexdigit())
+        {
+            pair_identifier.to_ascii_lowercase()
+        } else {
+            sha256_str(pair_identifier)
+        };
+
+        let parse_word = |word_index: usize| -> u64 {
+            let start_offset = word_index * 16;
+            let end_offset = start_offset + 16;
+            u64::from_str_radix(&canonical_hex[start_offset..end_offset], 16).unwrap_or(0)
+        };
+
+        let first_word = parse_word(0);
+        let second_word = parse_word(1);
+        let third_word = parse_word(2);
+        let fourth_word = parse_word(3);
+        let combined_seed = first_word
+            ^ second_word.rotate_left(17)
+            ^ third_word.rotate_left(34)
+            ^ fourth_word.rotate_left(51)
+            ^ 0x9E37_79B9_7F4A_7C15;
+
+        let mut generator = Self {
+            internal_state: combined_seed,
+        };
+        let _warmup_value = generator.next_u64();
+        generator
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.internal_state = self.internal_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed_value = self.internal_state;
+        mixed_value = (mixed_value ^ (mixed_value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed_value = (mixed_value ^ (mixed_value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed_value ^ (mixed_value >> 31)
+    }
+
+    fn next_index(&mut self, upper_bound: usize) -> usize {
+        debug_assert!(upper_bound > 0);
+        let bound_u64 = upper_bound as u64;
+        let rejection_zone = u64::MAX - (u64::MAX % bound_u64);
+        loop {
+            let candidate_word = self.next_u64();
+            if candidate_word < rejection_zone {
+                return (candidate_word % bound_u64) as usize;
+            }
+        }
+    }
+}
+
+fn snap_floating_noise(candidate_value: f64, anchor_value: f64) -> f64 {
+    if (candidate_value - anchor_value).abs() < 1e-12 {
+        anchor_value.clamp(0.0, 1.0)
+    } else {
+        candidate_value.clamp(0.0, 1.0)
+    }
+}
+
+fn sorted_percentile_type7(sorted_values: &[f64], probability: f64) -> f64 {
+    if sorted_values.is_empty() {
+        return 1.0;
+    }
+    if sorted_values.len() == 1 {
+        return sorted_values[0].clamp(0.0, 1.0);
+    }
+    let scaled_position = probability * ((sorted_values.len() - 1) as f64);
+    let lower_index = scaled_position.floor() as usize;
+    let upper_index = scaled_position.ceil() as usize;
+    let interpolation_weight = scaled_position - (lower_index as f64);
+    let quantile_value = sorted_values[lower_index] * (1.0 - interpolation_weight)
+        + sorted_values[upper_index] * interpolation_weight;
+    quantile_value.clamp(0.0, 1.0)
+}
+
+fn compute_sample_standard_deviation(sample_values: &[f64]) -> f64 {
+    if sample_values.len() <= 1 {
+        return 0.0;
+    }
+    let sample_mean = sample_values.iter().sum::<f64>() / (sample_values.len() as f64);
+    let squared_deviation_sum: f64 = sample_values
+        .iter()
+        .map(|entry_value| {
+            let deviation = entry_value - sample_mean;
+            deviation * deviation
+        })
+        .sum();
+    let sample_variance = squared_deviation_sum / ((sample_values.len() - 1) as f64);
+    if sample_variance <= 1e-24 {
+        0.0
+    } else {
+        sample_variance.sqrt()
+    }
+}
+
+/// Deterministic GBDP HSP pseudo-bootstrapping across pooled canonical trimmed segments
+/// `(G1 -> G2)` and `(G2 -> G1)`.
+pub fn compute_gbdp_bootstrap(
+    first_genome_length: u64,
+    second_genome_length: u64,
+    forward_stats: &DirectionalStats,
+    reverse_stats: &DirectionalStats,
+    pair_identifier: &str,
+    bootstrap_replicates: usize,
+    point_metrics: &GbdpMetrics,
+) -> BootstrapMetrics {
+    let pooled_capacity =
+        forward_stats.trimmed_segments.len() + reverse_stats.trimmed_segments.len();
+    if pooled_capacity == 0 {
+        return BootstrapMetrics {
+            d0_boot_low: 1.0,
+            d0_boot_high: 1.0,
+            d4_boot_low: 1.0,
+            d4_boot_high: 1.0,
+            d4_boot_sd: 0.0,
+            d6_boot_low: 1.0,
+            d6_boot_high: 1.0,
+        };
+    }
+    if bootstrap_replicates == 0 {
+        return BootstrapMetrics {
+            d0_boot_low: point_metrics.distance_d0,
+            d0_boot_high: point_metrics.distance_d0,
+            d4_boot_low: point_metrics.distance_d4,
+            d4_boot_high: point_metrics.distance_d4,
+            d4_boot_sd: 0.0,
+            d6_boot_low: point_metrics.distance_d6,
+            d6_boot_high: point_metrics.distance_d6,
+        };
+    }
+
+    let mut pooled_segments: Vec<(f64, f64)> = Vec::with_capacity(pooled_capacity);
+    pooled_segments.extend_from_slice(&forward_stats.trimmed_segments);
+    pooled_segments.extend_from_slice(&reverse_stats.trimmed_segments);
+    let segment_count = pooled_segments.len();
+    let combined_genome_length = (first_genome_length + second_genome_length) as f64;
+
+    let mut pseudo_rng = SplitMix64::from_pair_identifier(pair_identifier);
+    let mut d0_replicates: Vec<f64> = Vec::with_capacity(bootstrap_replicates);
+    let mut d4_replicates: Vec<f64> = Vec::with_capacity(bootstrap_replicates);
+    let mut d6_replicates: Vec<f64> = Vec::with_capacity(bootstrap_replicates);
+
+    for _replicate_index in 0..bootstrap_replicates {
+        let mut sampled_length_sum = 0.0f64;
+        let mut sampled_ident_sum = 0.0f64;
+        for _draw_index in 0..segment_count {
+            let chosen_index = pseudo_rng.next_index(segment_count);
+            let (segment_length, segment_identities) = pooled_segments[chosen_index];
+            sampled_length_sum += segment_length;
+            sampled_ident_sum += segment_identities;
+        }
+
+        let replicate_d0 = if combined_genome_length > 0.0 {
+            snap_floating_noise(
+                1.0 - (sampled_length_sum / combined_genome_length),
+                point_metrics.distance_d0,
+            )
+        } else {
+            1.0
+        };
+        let replicate_d4 = if sampled_length_sum > 0.0 {
+            snap_floating_noise(
+                1.0 - (sampled_ident_sum / sampled_length_sum),
+                point_metrics.distance_d4,
+            )
+        } else {
+            1.0
+        };
+        let replicate_d6 = if combined_genome_length > 0.0 {
+            snap_floating_noise(
+                1.0 - (sampled_ident_sum / combined_genome_length),
+                point_metrics.distance_d6,
+            )
+        } else {
+            1.0
+        };
+
+        d0_replicates.push(replicate_d0);
+        d4_replicates.push(replicate_d4);
+        d6_replicates.push(replicate_d6);
+    }
+
+    let d4_boot_sd = compute_sample_standard_deviation(&d4_replicates);
+    d0_replicates.sort_by(|left_val, right_val| left_val.total_cmp(right_val));
+    d4_replicates.sort_by(|left_val, right_val| left_val.total_cmp(right_val));
+    d6_replicates.sort_by(|left_val, right_val| left_val.total_cmp(right_val));
+
+    let d0_boot_low = snap_floating_noise(
+        sorted_percentile_type7(&d0_replicates, 0.025),
+        point_metrics.distance_d0,
+    );
+    let d0_boot_high = snap_floating_noise(
+        sorted_percentile_type7(&d0_replicates, 0.975),
+        point_metrics.distance_d0,
+    )
+    .max(d0_boot_low);
+
+    let d4_boot_low = snap_floating_noise(
+        sorted_percentile_type7(&d4_replicates, 0.025),
+        point_metrics.distance_d4,
+    );
+    let d4_boot_high = snap_floating_noise(
+        sorted_percentile_type7(&d4_replicates, 0.975),
+        point_metrics.distance_d4,
+    )
+    .max(d4_boot_low);
+
+    let d6_boot_low = snap_floating_noise(
+        sorted_percentile_type7(&d6_replicates, 0.025),
+        point_metrics.distance_d6,
+    );
+    let d6_boot_high = snap_floating_noise(
+        sorted_percentile_type7(&d6_replicates, 0.975),
+        point_metrics.distance_d6,
+    )
+    .max(d6_boot_low);
+
+    BootstrapMetrics {
+        d0_boot_low,
+        d0_boot_high,
+        d4_boot_low,
+        d4_boot_high,
+        d4_boot_sd,
+        d6_boot_low,
+        d6_boot_high,
     }
 }
 
@@ -1269,5 +1524,112 @@ mod tests {
         assert_eq!(gbdp_metrics.distance_d6, 1.0);
         assert_eq!(gbdp_metrics.first_genome_coverage, 0.0);
         assert_eq!(gbdp_metrics.second_genome_coverage, 0.0);
+
+        let zero_boot = compute_gbdp_bootstrap(
+            5000,
+            6000,
+            &empty_stats,
+            &empty_stats,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            100,
+            &gbdp_metrics,
+        );
+        assert_eq!(zero_boot.d0_boot_low, 1.0);
+        assert_eq!(zero_boot.d0_boot_high, 1.0);
+        assert_eq!(zero_boot.d4_boot_low, 1.0);
+        assert_eq!(zero_boot.d4_boot_high, 1.0);
+        assert_eq!(zero_boot.d4_boot_sd, 0.0);
+        assert_eq!(zero_boot.d6_boot_low, 1.0);
+        assert_eq!(zero_boot.d6_boot_high, 1.0);
+    }
+
+    #[test]
+    fn test_gbdp_bootstrap_determinism_symmetry_and_identical_bounds() {
+        let synthetic_pair_id =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let forward_identical = DirectionalStats {
+            raw_hsp_count: 3,
+            trimmed_hsp_count: 3,
+            trimmed_length_sum: 3000.0,
+            identical_bases_sum: 3000.0,
+            query_covered_bases: 3000,
+            subject_covered_bases: 3000,
+            trimmed_segments: vec![(1000.0, 1000.0), (1500.0, 1500.0), (500.0, 500.0)],
+        };
+        let identical_point =
+            compute_gbdp_distances(3000, 3000, &forward_identical, &forward_identical);
+        let identical_boot = compute_gbdp_bootstrap(
+            3000,
+            3000,
+            &forward_identical,
+            &forward_identical,
+            synthetic_pair_id,
+            100,
+            &identical_point,
+        );
+        assert_eq!(identical_boot.d4_boot_low, 0.0);
+        assert_eq!(identical_boot.d4_boot_high, 0.0);
+        assert_eq!(identical_boot.d4_boot_sd, 0.0);
+        assert!(identical_boot.d0_boot_low >= 0.0);
+        assert!(identical_boot.d0_boot_low <= identical_point.distance_d0);
+        assert!(identical_point.distance_d0 <= identical_boot.d0_boot_high);
+        assert!(identical_boot.d0_boot_high <= 1.0);
+
+        let forward_diverged = DirectionalStats {
+            raw_hsp_count: 4,
+            trimmed_hsp_count: 4,
+            trimmed_length_sum: 4000.0,
+            identical_bases_sum: 3720.0,
+            query_covered_bases: 4000,
+            subject_covered_bases: 4000,
+            trimmed_segments: vec![
+                (1000.0, 980.0),
+                (1000.0, 940.0),
+                (1000.0, 910.0),
+                (1000.0, 890.0),
+            ],
+        };
+        let reverse_diverged = DirectionalStats {
+            raw_hsp_count: 4,
+            trimmed_hsp_count: 4,
+            trimmed_length_sum: 3900.0,
+            identical_bases_sum: 3630.0,
+            query_covered_bases: 3900,
+            subject_covered_bases: 3900,
+            trimmed_segments: vec![
+                (900.0, 870.0),
+                (1000.0, 950.0),
+                (1000.0, 920.0),
+                (1000.0, 890.0),
+            ],
+        };
+        let point_forward_order =
+            compute_gbdp_distances(5000, 5200, &forward_diverged, &reverse_diverged);
+        let first_boot = compute_gbdp_bootstrap(
+            5000,
+            5200,
+            &forward_diverged,
+            &reverse_diverged,
+            synthetic_pair_id,
+            100,
+            &point_forward_order,
+        );
+        let second_boot = compute_gbdp_bootstrap(
+            5000,
+            5200,
+            &forward_diverged,
+            &reverse_diverged,
+            synthetic_pair_id,
+            100,
+            &point_forward_order,
+        );
+        assert_eq!(first_boot, second_boot);
+        assert!(first_boot.d4_boot_sd > 0.0);
+        assert!(first_boot.d0_boot_low <= point_forward_order.distance_d0);
+        assert!(point_forward_order.distance_d0 <= first_boot.d0_boot_high);
+        assert!(first_boot.d4_boot_low <= point_forward_order.distance_d4);
+        assert!(point_forward_order.distance_d4 <= first_boot.d4_boot_high);
+        assert!(first_boot.d6_boot_low <= point_forward_order.distance_d6);
+        assert!(point_forward_order.distance_d6 <= first_boot.d6_boot_high);
     }
 }

@@ -190,6 +190,9 @@ run_sweep_profile "len_metric_query_span" \
 run_sweep_profile "len_metric_aln_len" \
   --dust no --soft-masking false --trim-mode btop_exact --hsp-len-metric aln_len
 
+run_sweep_profile "engine_nucmer" \
+  --engine nucmer --trim-mode interval_proportional --hsp-len-metric mean_span
+
 Rscript - "${PROFILES_DIR}" "${SUMMARY_OUT_TSV}" "${OVERVIEW_OUT_TSV}" "${MANIFEST_INPUT}" "${STRATUM_OUT_TSV}" <<'RSCRIPT'
 suppressPackageStartupMessages({
   library(data.table)
@@ -237,7 +240,8 @@ canonical_profile_names <- c(
   "trim_btop_query_only",
   "trim_interval_proportional",
   "len_metric_query_span",
-  "len_metric_aln_len"
+  "len_metric_aln_len",
+  "engine_nucmer"
 )
 
 profile_exists <- vapply(canonical_profile_names, function(candidate_name) {

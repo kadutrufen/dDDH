@@ -12,6 +12,9 @@ params.pairs_manifest          = null
 params.batch_size              = 25
 params.max_concurrent_batches  = 50
 params.threads_per_blast       = 1
+params.engine                  = "blastn"
+params.word_size               = null
+params.bootstrap               = 0
 params.trim_mode               = "btop_exact"
 params.evalue                  = "10"
 params.dust                    = "no"
@@ -65,8 +68,8 @@ process SPLIT_PAIRS_TO_CHUNKS {
 
 process RUN_BATCH_CHUNK {
     tag "${chunk_tsv.baseName}"
-    cpus params.threads_per_blast
-    maxForks params.max_concurrent_batches
+    cpus params.threads_per_blast.toString().toInteger()
+    maxForks params.max_concurrent_batches.toString().toInteger()
 
     input:
     path chunk_tsv
@@ -79,15 +82,22 @@ process RUN_BATCH_CHUNK {
     def cache_root_dir = (System.getenv('SCRATCHDIR') && params.use_scratch_cache)
         ? "\$SCRATCHDIR/dddh_cache"
         : "${params.cache_dir}"
-    def ani_flag = params.ani ? "--ani" : ""
-    def prefilter_ani_flag = (params.prefilter_ani as double) > 0.0
+    def ani_flag = params.ani.toString().toBoolean() ? "--ani" : ""
+    def prefilter_ani_flag = params.prefilter_ani.toString().toDouble() > 0.0
         ? "--prefilter-ani ${params.prefilter_ani}"
         : ""
-    def prefilter_af_flag = (params.prefilter_af as double) > 0.0
+    def prefilter_af_flag = params.prefilter_af.toString().toDouble() > 0.0
         ? "--prefilter-af ${params.prefilter_af}"
         : ""
+    def engine_flag = "--engine ${params.engine}"
+    def word_size_flag = (params.word_size != null && params.word_size.toString().trim() != "")
+        ? "--word-size ${params.word_size}"
+        : ""
+    def bootstrap_flag = params.bootstrap.toString().toInteger() > 0
+        ? "--bootstrap ${params.bootstrap}"
+        : ""
     def min_mean_cov_flag = "--min-mean-cov ${params.min_mean_cov}"
-    def min_hsp_total_bp_flag = (params.min_hsp_total_bp as long) > 0L
+    def min_hsp_total_bp_flag = params.min_hsp_total_bp.toString().toLong() > 0L
         ? "--min-hsp-total-bp ${params.min_hsp_total_bp}"
         : ""
     """
@@ -98,11 +108,13 @@ process RUN_BATCH_CHUNK {
       --manifest "${chunk_tsv.baseName}.manifest.json" \
       --cache-dir "${cache_root_dir}" \
       --jobs 1 \
+      ${engine_flag} \
       --threads-per-blast ${params.threads_per_blast} \
       --trim-mode "${params.trim_mode}" \
       --evalue "${params.evalue}" \
       --dust "${params.dust}" \
       --soft-masking "${params.soft_masking}" \
+      ${word_size_flag} ${bootstrap_flag} \
       ${min_mean_cov_flag} ${min_hsp_total_bp_flag} \
       ${ani_flag} ${prefilter_ani_flag} ${prefilter_af_flag}
     """
@@ -154,7 +166,7 @@ process CLUSTER_AND_TREE {
     path "d4_clusters.tsv"
 
     script:
-    def prefilter_active = ((params.prefilter_ani as double) > 0.0) || ((params.prefilter_af as double) > 0.0)
+    def prefilter_active = (params.prefilter_ani.toString().toDouble() > 0.0) || (params.prefilter_af.toString().toDouble() > 0.0)
     def prefilter_fill_flag = prefilter_active
         ? "--prefilter-fill-dist 1.0"
         : ""
@@ -180,7 +192,7 @@ workflow {
     batch_outputs    = RUN_BATCH_CHUNK(chunks_channel)
     aggregated_out   = AGGREGATE_AND_CACHE(batch_outputs.tsv.collect(), batch_outputs.manifest.collect())
 
-    if (params.build_tree) {
+    if (params.build_tree.toString().toBoolean()) {
         CLUSTER_AND_TREE(aggregated_out.all_tsv)
     }
 }

@@ -18,9 +18,9 @@ SYNTHETIC_DIR="${REPO_ROOT}/01_data/synthetic"
 OUTPUT_DIR="${REPO_ROOT}/04_results/smoke_test"
 
 if [[ "${STRICT_ENV}" -eq 1 ]]; then
-  echo "[1/8] Strict environment mode enabled (no external conda/mamba fallback paths)"
-  unset BLASTN_BIN MAKEBLASTDB_BIN SKANI_BIN || true
-  for required_command in dddh-core blastn makeblastdb skani Rscript sqlite3 nextflow java; do
+  echo "[1/9] Strict environment mode enabled (no external conda/mamba fallback paths)"
+  unset BLASTN_BIN MAKEBLASTDB_BIN NUCMER_BIN SKANI_BIN || true
+  for required_command in dddh-core blastn makeblastdb nucmer skani Rscript sqlite3 nextflow java; do
     if ! command -v "${required_command}" >/dev/null 2>&1; then
       echo "FAIL (--strict-env): '${required_command}' not found on active PATH" >&2
       exit 1
@@ -28,7 +28,7 @@ if [[ "${STRICT_ENV}" -eq 1 ]]; then
   done
   DDDH_BIN="$(command -v dddh-core)"
   if [[ -n "${CONDA_PREFIX:-}" ]]; then
-    for required_command in dddh-core blastn makeblastdb skani; do
+    for required_command in dddh-core blastn makeblastdb nucmer skani; do
       resolved_binary="$(command -v "${required_command}")"
       if [[ "${resolved_binary}" != "${CONDA_PREFIX}/bin/${required_command}" ]]; then
         echo "FAIL (--strict-env): '${required_command}' resolved to '${resolved_binary}' instead of '${CONDA_PREFIX}/bin/${required_command}'" >&2
@@ -39,6 +39,7 @@ if [[ "${STRICT_ENV}" -eq 1 ]]; then
   echo "      CONDA_PREFIX: ${CONDA_PREFIX:-unset}"
   echo "      dddh-core:    ${DDDH_BIN}"
   echo "      blastn:       $(command -v blastn)"
+  echo "      nucmer:       $(command -v nucmer)"
   echo "      skani:        $(command -v skani)"
   echo "      nextflow:     $(command -v nextflow)"
 else
@@ -65,15 +66,17 @@ else
   }
   export BLASTN_BIN="${BLASTN_BIN:-$(resolve_binary_path blastn)}"
   export MAKEBLASTDB_BIN="${MAKEBLASTDB_BIN:-$(resolve_binary_path makeblastdb)}"
+  export NUCMER_BIN="${NUCMER_BIN:-$(resolve_binary_path nucmer)}"
   export SKANI_BIN="${SKANI_BIN:-$(resolve_binary_path skani)}"
   DDDH_BIN="${RUST_DIR}/target/release/dddh-core"
-  echo "[1/8] Resolved binaries:"
+  echo "[1/9] Resolved binaries:"
   echo "      blastn:      ${BLASTN_BIN}"
   echo "      makeblastdb: ${MAKEBLASTDB_BIN}"
+  echo "      nucmer:      ${NUCMER_BIN}"
   echo "      skani:       ${SKANI_BIN}"
 fi
 
-echo "[2/8] Running Rust unit tests..."
+echo "[2/9] Running Rust unit tests..."
 if command -v cargo >/dev/null 2>&1 || [[ -x "${HOME}/.cargo/bin/cargo" ]]; then
   CARGO_BIN="$(command -v cargo 2>/dev/null || echo "${HOME}/.cargo/bin/cargo")"
   (cd "${RUST_DIR}" && "${CARGO_BIN}" test --release)
@@ -192,6 +195,48 @@ printf "fasta_a\tfasta_b\n%s\t%s\n%s\t%s\n%s\t%s\n" \
 "${DDDH_BIN}" batch --manifest-in "${OUTPUT_DIR}/batch_manifest.tsv" \
   --cache-dir "${CACHE_ROOT}" --jobs 3 --threads-per-blast 1 \
   --out "${OUTPUT_DIR}/batch_mode.tsv" --manifest "${OUTPUT_DIR}/manifest_batch.json"
+
+echo "      Testing --engine nucmer backend and pure-Rust --bootstrap 100 invariants..."
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REFERENCE}" \
+  --engine nucmer --no-cache \
+  --out "${OUTPUT_DIR}/pair_nucmer_self.tsv" \
+  --manifest "${OUTPUT_DIR}/manifest_nucmer_self.json"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REORDERED}" \
+  --engine nucmer --no-cache \
+  --out "${OUTPUT_DIR}/pair_nucmer_reordered.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REPEATS}" \
+  --engine nucmer --cache-dir "${CACHE_ROOT}" \
+  --out "${OUTPUT_DIR}/pair_nucmer_repeats_ab.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REPEATS}" --fasta-b "${FASTA_REFERENCE}" \
+  --engine nucmer --cache-dir "${CACHE_ROOT}" \
+  --out "${OUTPUT_DIR}/pair_nucmer_repeats_ba.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REFERENCE}" \
+  --bootstrap 100 --no-cache \
+  --out "${OUTPUT_DIR}/pair_boot_self.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REPEATS}" \
+  --bootstrap 100 --cache-dir "${CACHE_ROOT}" \
+  --out "${OUTPUT_DIR}/pair_boot_repeats_upgrade.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REPEATS}" \
+  --bootstrap 100 --cache-dir "${CACHE_ROOT}" \
+  --out "${OUTPUT_DIR}/pair_boot_repeats_hit.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REPEATS}" --fasta-b "${FASTA_REFERENCE}" \
+  --bootstrap 100 --no-cache \
+  --out "${OUTPUT_DIR}/pair_boot_repeats_ba.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_DIVERGED}" \
+  --bootstrap 100 --no-cache \
+  --out "${OUTPUT_DIR}/pair_boot_diverged_ab.tsv"
+
+"${DDDH_BIN}" pair --fasta-a "${FASTA_DIVERGED}" --fasta-b "${FASTA_REFERENCE}" \
+  --bootstrap 100 --no-cache \
+  --out "${OUTPUT_DIR}/pair_boot_diverged_ba.tsv"
 
 echo "[6/8] Verifying mathematical assertions, skani integration, & SHA-256 provenance via R..."
 EXPECTED_REFERENCE_SHA256="$(sha256sum "${FASTA_REFERENCE}" | awk '{print $1}')"
@@ -378,6 +423,88 @@ cat(sprintf(
   reference_diverged$d0, reference_diverged$d4, reference_diverged$d6,
   reference_diverged$delta_gc, prefiltered_table[is_distant_diverged_pair]$status[1]
 ))
+
+# 12. Modular --engine nucmer invariants & isolated param_hash caching
+nucmer_self <- fread(file.path(output_dir, "pair_nucmer_self.tsv"))
+nucmer_reordered <- fread(file.path(output_dir, "pair_nucmer_reordered.tsv"))
+nucmer_ab <- fread(file.path(output_dir, "pair_nucmer_repeats_ab.tsv"))
+nucmer_ba <- fread(file.path(output_dir, "pair_nucmer_repeats_ba.tsv"))
+nucmer_manifest <- fromJSON(file.path(output_dir, "manifest_nucmer_self.json"))
+stopifnot(
+  nucmer_self$engine == "nucmer:maxmatch",
+  nucmer_self$trim_mode == "interval_proportional",
+  nucmer_self$d0 == 0.0,
+  nucmer_self$d4 == 0.0,
+  nucmer_self$d6 == 0.0,
+  nucmer_manifest$engine == "nucmer",
+  !is.null(nucmer_manifest$nucmer_version)
+)
+stopifnot(
+  nucmer_reordered$d0 == 0.0,
+  nucmer_reordered$d4 == 0.0,
+  nucmer_reordered$d6 == 0.0
+)
+stopifnot(
+  !isTRUE(nucmer_ab$cache_hit),
+  isTRUE(nucmer_ba$cache_hit),
+  nucmer_ab$d0 == nucmer_ba$d0,
+  nucmer_ab$d4 == nucmer_ba$d4,
+  nucmer_ab$d6 == nucmer_ba$d6,
+  nucmer_ab$cov_query <= 1.0,
+  nucmer_ab$cov_ref <= (24000.0 / 26500.0) + 0.005,
+  nucmer_ab$d4 >= 0.040 && nucmer_ab$d4 <= 0.060,
+  nucmer_ab$param_hash != reference_repeats$param_hash
+)
+
+# 13. Pure-Rust --bootstrap 100 determinism, symmetry, bounds, & cache auto-upgrade
+boot_self <- fread(file.path(output_dir, "pair_boot_self.tsv"))
+boot_upgrade <- fread(file.path(output_dir, "pair_boot_repeats_upgrade.tsv"))
+boot_hit <- fread(file.path(output_dir, "pair_boot_repeats_hit.tsv"))
+boot_ba <- fread(file.path(output_dir, "pair_boot_repeats_ba.tsv"))
+boot_diverged_ab <- fread(file.path(output_dir, "pair_boot_diverged_ab.tsv"))
+boot_diverged_ba <- fread(file.path(output_dir, "pair_boot_diverged_ba.tsv"))
+stopifnot(
+  boot_self$d4_boot_low == 0.0,
+  boot_self$d4_boot_high == 0.0,
+  boot_self$d4_boot_sd == 0.0,
+  boot_self$d0_boot_low >= 0.0 && boot_self$d0_boot_low <= boot_self$d0 && boot_self$d0 <= boot_self$d0_boot_high
+)
+stopifnot(
+  !isTRUE(boot_upgrade$cache_hit),
+  isTRUE(boot_hit$cache_hit),
+  boot_upgrade$d4 == boot_hit$d4,
+  boot_upgrade$d4_boot_low == boot_hit$d4_boot_low,
+  boot_upgrade$d4_boot_high == boot_hit$d4_boot_high,
+  boot_upgrade$d4_boot_sd == boot_hit$d4_boot_sd,
+  boot_upgrade$d0_boot_low == boot_ba$d0_boot_low,
+  boot_upgrade$d0_boot_high == boot_ba$d0_boot_high,
+  boot_upgrade$d4_boot_low == boot_ba$d4_boot_low,
+  boot_upgrade$d4_boot_high == boot_ba$d4_boot_high,
+  boot_upgrade$d4_boot_sd == boot_ba$d4_boot_sd,
+  boot_upgrade$d6_boot_low == boot_ba$d6_boot_low,
+  boot_upgrade$d6_boot_high == boot_ba$d6_boot_high,
+  boot_upgrade$d0_boot_high > boot_upgrade$d0_boot_low,
+  boot_upgrade$d4_boot_low <= boot_upgrade$d4 && boot_upgrade$d4 <= boot_upgrade$d4_boot_high,
+  boot_upgrade$d0_boot_low <= boot_upgrade$d0 && boot_upgrade$d0 <= boot_upgrade$d0_boot_high,
+  boot_upgrade$d6_boot_low <= boot_upgrade$d6 && boot_upgrade$d6 <= boot_upgrade$d6_boot_high
+)
+stopifnot(
+  boot_diverged_ab$d4_boot_sd > 0.0,
+  boot_diverged_ab$d4_boot_low <= boot_diverged_ab$d4 && boot_diverged_ab$d4 <= boot_diverged_ab$d4_boot_high,
+  boot_diverged_ab$d0_boot_low <= boot_diverged_ab$d0 && boot_diverged_ab$d0 <= boot_diverged_ab$d0_boot_high,
+  boot_diverged_ab$d6_boot_low <= boot_diverged_ab$d6 && boot_diverged_ab$d6 <= boot_diverged_ab$d6_boot_high,
+  boot_diverged_ab$d0_boot_low == boot_diverged_ba$d0_boot_low,
+  boot_diverged_ab$d0_boot_high == boot_diverged_ba$d0_boot_high,
+  boot_diverged_ab$d4_boot_low == boot_diverged_ba$d4_boot_low,
+  boot_diverged_ab$d4_boot_high == boot_diverged_ba$d4_boot_high,
+  boot_diverged_ab$d4_boot_sd == boot_diverged_ba$d4_boot_sd,
+  boot_diverged_ab$d6_boot_low == boot_diverged_ba$d6_boot_low,
+  boot_diverged_ab$d6_boot_high == boot_diverged_ba$d6_boot_high
+)
+cat(sprintf(
+  "  [nucmer & boot]     nucmer_d4=%.6f (param_hash_iso=TRUE) | div_d4_boot=[%.6f, %.6f] sd=%.6f\n",
+  nucmer_ab$d4, boot_diverged_ab$d4_boot_low, boot_diverged_ab$d4_boot_high, boot_diverged_ab$d4_boot_sd
+))
 RSCRIPT
 
 echo "[7/8] Exercising R downstream pipeline (SQLite/Parquet, GLM stub + mock benchmark + Stage C skani, FastME tree)..."
@@ -462,12 +589,17 @@ Rscript "${REPO_ROOT}/02_scripts/R/cluster_and_tree.R" \
   --clusters-out "${OUTPUT_DIR}/guardrail_masked_clusters.tsv"
 
 # Verify SQLite upsert never overwrites an existing OK row with PREFILTERED_* rows
+# and ingests --bootstrap 100 interval columns cleanly
+Rscript "${REPO_ROOT}/02_scripts/R/cache_store.R" \
+  --tsv "${OUTPUT_DIR}/pair_boot_diverged_ab.tsv" \
+  --sqlite "${OUTPUT_DIR}/pair_cache.sqlite"
+
 Rscript "${REPO_ROOT}/02_scripts/R/cache_store.R" \
   --tsv "${OUTPUT_DIR}/all_vs_all_prefiltered.tsv" \
   --sqlite "${OUTPUT_DIR}/pair_cache.sqlite" \
   --parquet-out "${OUTPUT_DIR}/all_vs_all_post_prefilter.parquet"
 
-echo "[8/9] Verifying SQLite cache guardrails, low-cov masking, & Stage C 2D grid..."
+echo "[8/9] Verifying SQLite cache guardrails, bootstrap columns, low-cov masking, & Stage C 2D grid..."
 Rscript - "${OUTPUT_DIR}" <<'RSCRIPT'
 library(DBI)
 library(RSQLite)
@@ -489,7 +621,11 @@ skani_count <- dbGetQuery(
   sqlite_connection,
   "SELECT COUNT(*) AS row_count FROM pair_distances WHERE skani_ani IS NOT NULL"
 )$row_count[1]
-stopifnot(pair_count == 6L, ok_count == 6L, qc_col_count == 6L, skani_count >= 3L)
+boot_sqlite_count <- dbGetQuery(
+  sqlite_connection,
+  "SELECT COUNT(*) AS row_count FROM pair_distances WHERE d4_boot_low IS NOT NULL AND d4_boot_high IS NOT NULL AND d4_boot_sd IS NOT NULL"
+)$row_count[1]
+stopifnot(pair_count == 6L, ok_count == 6L, qc_col_count == 6L, skani_count >= 3L, boot_sqlite_count >= 1L)
 
 warn_clusters <- fread(file.path(output_dir, "guardrail_warn_only_clusters.tsv"))
 masked_clusters <- fread(file.path(output_dir, "guardrail_masked_clusters.tsv"))
@@ -638,6 +774,8 @@ supplement_dir <- cli_args[4]
 
 submission_plan <- fread(file.path(bundles_dir, "ggdc_submission_plan.tsv"))
 stopifnot(nrow(submission_plan) == 2L, sum(submission_plan$n_references) == 3L)
+stopifnot(all(c("s2_pairs_covered", "cumulative_pairs_covered", "cumulative_pct_covered") %in% names(submission_plan)))
+stopifnot(submission_plan$cumulative_pairs_covered[nrow(submission_plan)] == 3L, submission_plan$cumulative_pct_covered[nrow(submission_plan)] == 100.0)
 stopifnot(file.exists(file.path(bundles_dir, "UPLOAD_CHECKLIST.md")))
 
 job_dirs <- list.dirs(bundles_dir, full.names = TRUE, recursive = FALSE)

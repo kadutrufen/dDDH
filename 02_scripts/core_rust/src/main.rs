@@ -3,6 +3,7 @@
 mod blast_aligner;
 mod fasta_parser;
 mod hsp_trimming;
+mod mummer_aligner;
 mod output_manifest;
 mod pair_cache;
 mod sha256_digest;
@@ -19,16 +20,18 @@ use std::thread;
 use std::time::Instant;
 
 use blast_aligner::{
-    ensure_staged_genome, query_binary_version, resolve_tool_binary, stream_blastn_directional,
-    BlastConfig, StagedGenome,
+    ensure_staged_canonical_fasta, ensure_staged_genome, query_binary_version, resolve_tool_binary,
+    stream_blastn_directional, BlastConfig, StagedGenome,
 };
 use fasta_parser::{parse_fasta_qc, unordered_pair_id, GenomeQualityControl};
 use hsp_trimming::{
-    compute_gbdp_distances, resolve_overlaps, HspLengthMetric, HspRecord, TrimMode,
+    compute_gbdp_bootstrap, compute_gbdp_distances, resolve_overlaps, HspLengthMetric, HspRecord,
+    TrimMode,
 };
+use mummer_aligner::{query_nucmer_version, run_nucmer_directional, MummerConfig};
 use output_manifest::{
     evaluate_qc_flags, write_run_manifest, write_symmetric_matrix, write_tsv_results,
-    PairOutputRow, QualityControlThresholds, RunTimings,
+    ManifestEngineConfig, PairOutputRow, QualityControlThresholds, RunTimings,
 };
 use pair_cache::{read_pair_cache, write_pair_cache, CachedPairRecord};
 use skani_prefilter::{
@@ -207,6 +210,52 @@ fn read_batch_manifest(manifest_path: &Path) -> Result<Vec<(PathBuf, PathBuf)>, 
 struct IndexedGenome {
     quality_control: GenomeQualityControl,
     staged_genome: Option<StagedGenome>,
+    staged_canonical_fasta: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+enum AlignmentBackend {
+    Blast(BlastConfig),
+    Nucmer(MummerConfig),
+}
+
+impl AlignmentBackend {
+    fn engine_tag(&self) -> String {
+        match self {
+            AlignmentBackend::Blast(blast_config) => format!("blastn:{}", blast_config.task),
+            AlignmentBackend::Nucmer(_mummer_config) => "nucmer:maxmatch".to_string(),
+        }
+    }
+
+    fn effective_trim_mode_str(&self) -> &'static str {
+        match self {
+            AlignmentBackend::Blast(blast_config) => blast_config.trim_mode.as_str(),
+            AlignmentBackend::Nucmer(mummer_config) => mummer_config.effective_trim_mode().as_str(),
+        }
+    }
+
+    fn parameter_hash(&self) -> String {
+        match self {
+            AlignmentBackend::Blast(blast_config) => blast_config.parameter_hash(),
+            AlignmentBackend::Nucmer(mummer_config) => mummer_config.parameter_hash(),
+        }
+    }
+
+    fn as_manifest_config(&self) -> ManifestEngineConfig<'_> {
+        match self {
+            AlignmentBackend::Blast(blast_config) => ManifestEngineConfig::Blast(blast_config),
+            AlignmentBackend::Nucmer(mummer_config) => ManifestEngineConfig::Nucmer(mummer_config),
+        }
+    }
+}
+
+struct PairWorkerOutput {
+    pair_identifier: String,
+    cached_record: CachedPairRecord,
+    elapsed_milliseconds: u128,
+    align_milliseconds: u128,
+    trim_milliseconds: u128,
+    bootstrap_milliseconds: u128,
 }
 
 #[derive(Clone, Debug)]
@@ -297,6 +346,7 @@ fn build_output_row(
         skani_ani,
         skani_af_query,
         skani_af_ref,
+        bootstrap_metrics: cached_record.bootstrap_metrics,
     }
 }
 
@@ -305,7 +355,7 @@ fn build_prefiltered_row(
     prefilter_status: &str,
     query_qc: &GenomeQualityControl,
     reference_qc: &GenomeQualityControl,
-    blast_config: &BlastConfig,
+    alignment_backend: &AlignmentBackend,
     skani_hit: Option<&SkaniPairHit>,
     qc_thresholds: &QualityControlThresholds,
 ) -> PairOutputRow {
@@ -350,9 +400,9 @@ fn build_prefiltered_row(
         coverage_ref: None,
         mean_coverage: None,
         hsp_identity_percentage: None,
-        alignment_engine: format!("blastn:{}", blast_config.task),
-        trim_mode: blast_config.trim_mode.as_str().to_string(),
-        parameter_hash: blast_config.parameter_hash(),
+        alignment_engine: alignment_backend.engine_tag(),
+        trim_mode: alignment_backend.effective_trim_mode_str().to_string(),
+        parameter_hash: alignment_backend.parameter_hash(),
         cache_hit: false,
         status: prefilter_status.to_string(),
         qc_flags,
@@ -360,6 +410,7 @@ fn build_prefiltered_row(
         skani_ani,
         skani_af_query,
         skani_af_ref,
+        bootstrap_metrics: None,
     }
 }
 
@@ -368,7 +419,8 @@ fn evaluate_pairs(
     cache_directory: &Path,
     use_cache: bool,
     worker_jobs: usize,
-    blast_config: &BlastConfig,
+    bootstrap_replicates: usize,
+    alignment_backend: &AlignmentBackend,
     skani_config: &SkaniConfig,
     qc_thresholds: &QualityControlThresholds,
 ) -> Result<(Vec<GenomeQualityControl>, Vec<PairOutputRow>, RunTimings), String> {
@@ -411,12 +463,14 @@ fn evaluate_pairs(
             .or_insert_with(|| IndexedGenome {
                 quality_control: query_qc.clone(),
                 staged_genome: None,
+                staged_canonical_fasta: None,
             });
         hash_to_genome
             .entry(reference_qc.genome_sha256.clone())
             .or_insert_with(|| IndexedGenome {
                 quality_control: reference_qc.clone(),
                 staged_genome: None,
+                staged_canonical_fasta: None,
             });
     }
 
@@ -447,7 +501,7 @@ fn evaluate_pairs(
         HashMap::new()
     };
 
-    let parameter_hash = blast_config.parameter_hash();
+    let parameter_hash = alignment_backend.parameter_hash();
 
     let mut uncached_tasks: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut cached_results: HashMap<String, (CachedPairRecord, bool)> = HashMap::new();
@@ -472,9 +526,12 @@ fn evaluate_pairs(
             continue;
         }
         if use_cache {
-            if let Some(cached_record) =
-                read_pair_cache(cache_directory, &pair_task.pair_identifier, &parameter_hash)
-            {
+            if let Some(cached_record) = read_pair_cache(
+                cache_directory,
+                &pair_task.pair_identifier,
+                &parameter_hash,
+                bootstrap_replicates,
+            ) {
                 cached_results.insert(pair_task.pair_identifier.clone(), (cached_record, true));
                 continue;
             }
@@ -503,9 +560,13 @@ fn evaluate_pairs(
         Some(temp_guard) => temp_guard.directory_path.join("blastdb"),
         None => cache_directory.join("blastdb"),
     };
+    let canonical_fasta_root = match &nocache_temp_guard {
+        Some(temp_guard) => temp_guard.directory_path.join("canonical_fasta"),
+        None => cache_directory.join("canonical_fasta"),
+    };
 
     if !uncached_tasks.is_empty() {
-        let makedb_timer = Instant::now();
+        let staging_timer = Instant::now();
         let mut required_hashes: BTreeMap<String, ()> = BTreeMap::new();
         for (first_hash, second_hash) in uncached_tasks.values() {
             required_hashes.insert(first_hash.clone(), ());
@@ -513,15 +574,26 @@ fn evaluate_pairs(
         }
         for genome_hash in required_hashes.keys() {
             if let Some(indexed_entry) = hash_to_genome.get_mut(genome_hash) {
-                let staged_genome = ensure_staged_genome(
-                    &indexed_entry.quality_control,
-                    &blastdb_root,
-                    &blast_config.makeblastdb_binary,
-                )?;
-                indexed_entry.staged_genome = Some(staged_genome);
+                match alignment_backend {
+                    AlignmentBackend::Blast(blast_config) => {
+                        let staged_genome = ensure_staged_genome(
+                            &indexed_entry.quality_control,
+                            &blastdb_root,
+                            &blast_config.makeblastdb_binary,
+                        )?;
+                        indexed_entry.staged_genome = Some(staged_genome);
+                    }
+                    AlignmentBackend::Nucmer(_mummer_config) => {
+                        let staged_fasta = ensure_staged_canonical_fasta(
+                            &indexed_entry.quality_control,
+                            &canonical_fasta_root,
+                        )?;
+                        indexed_entry.staged_canonical_fasta = Some(staged_fasta);
+                    }
+                }
             }
         }
-        run_timings.makedb_milliseconds = makedb_timer.elapsed().as_millis();
+        run_timings.makedb_milliseconds = staging_timer.elapsed().as_millis();
     }
 
     let task_queue: Vec<(String, String, String)> = uncached_tasks
@@ -534,9 +606,10 @@ fn evaluate_pairs(
     if !task_queue.is_empty() {
         let active_workers = worker_jobs.max(1).min(task_queue.len());
         let next_task_cursor = AtomicUsize::new(0);
-        let results_mutex: Mutex<Vec<(String, CachedPairRecord, u128, u128, u128)>> =
-            Mutex::new(Vec::new());
+        let results_mutex: Mutex<Vec<PairWorkerOutput>> = Mutex::new(Vec::new());
         let error_mutex: Mutex<Option<String>> = Mutex::new(None);
+        let engine_tag = alignment_backend.engine_tag();
+        let trim_mode_tag = alignment_backend.effective_trim_mode_str().to_string();
 
         thread::scope(|thread_scope| {
             for _worker_index in 0..active_workers {
@@ -552,75 +625,136 @@ fn evaluate_pairs(
                         task_queue[task_index];
                     let first_genome = &hash_to_genome[first_hash];
                     let second_genome = &hash_to_genome[second_hash];
-                    let staged_first_genome = first_genome.staged_genome.as_ref().unwrap();
-                    let staged_second_genome = second_genome.staged_genome.as_ref().unwrap();
 
                     let pair_timer = Instant::now();
-                    let pair_result = (|| -> Result<(CachedPairRecord, u128, u128), String> {
-                        let forward_run = stream_blastn_directional(
-                            &staged_first_genome.fasta_path,
-                            &staged_second_genome.blastdb_prefix,
-                            &first_genome.quality_control.genome_sha256,
-                            &second_genome.quality_control.genome_sha256,
-                            blast_config,
-                        )?;
-                        let reverse_run = stream_blastn_directional(
-                            &staged_second_genome.fasta_path,
-                            &staged_first_genome.blastdb_prefix,
-                            &second_genome.quality_control.genome_sha256,
-                            &first_genome.quality_control.genome_sha256,
-                            blast_config,
-                        )?;
-                        let gbdp_metrics = compute_gbdp_distances(
-                            first_genome.quality_control.total_length,
-                            second_genome.quality_control.total_length,
-                            &forward_run.stats,
-                            &reverse_run.stats,
-                        );
-                        let delta_gc_percent = (first_genome.quality_control.gc_percentage
-                            - second_genome.quality_control.gc_percentage)
-                            .abs();
-                        let cached_record = CachedPairRecord {
-                            pair_identifier: pair_identifier.clone(),
-                            parameter_hash: parameter_hash.clone(),
-                            first_genome_hash: first_genome.quality_control.genome_sha256.clone(),
-                            second_genome_hash: second_genome.quality_control.genome_sha256.clone(),
-                            distance_d0: gbdp_metrics.distance_d0,
-                            distance_d4: gbdp_metrics.distance_d4,
-                            distance_d6: gbdp_metrics.distance_d6,
-                            total_trimmed_length: gbdp_metrics.total_trimmed_length,
-                            total_identical_bases: gbdp_metrics.total_identical_bases,
-                            raw_hsp_count: gbdp_metrics.raw_hsp_count,
-                            trimmed_hsp_count: gbdp_metrics.trimmed_hsp_count,
-                            first_genome_coverage: gbdp_metrics.first_genome_coverage,
-                            second_genome_coverage: gbdp_metrics.second_genome_coverage,
-                            mean_coverage: gbdp_metrics.mean_coverage,
-                            hsp_identity_percentage: gbdp_metrics.hsp_identity_percentage,
-                            delta_gc_percent,
-                            alignment_engine: format!("blastn:{}", blast_config.task),
-                            trim_mode: blast_config.trim_mode.as_str().to_string(),
-                        };
-                        if use_cache {
-                            write_pair_cache(cache_directory, &cached_record)?;
-                        }
-                        Ok((
-                            cached_record,
-                            forward_run.blastn_stream_milliseconds
-                                + reverse_run.blastn_stream_milliseconds,
-                            forward_run.hsp_trim_milliseconds + reverse_run.hsp_trim_milliseconds,
-                        ))
-                    })();
+                    let pair_result =
+                        (|| -> Result<(CachedPairRecord, u128, u128, u128), String> {
+                            let (forward_run, reverse_run) = match alignment_backend {
+                                AlignmentBackend::Blast(blast_config) => {
+                                    let staged_first_genome =
+                                        first_genome.staged_genome.as_ref().unwrap();
+                                    let staged_second_genome =
+                                        second_genome.staged_genome.as_ref().unwrap();
+                                    let forward_exec = stream_blastn_directional(
+                                        &staged_first_genome.fasta_path,
+                                        &staged_second_genome.blastdb_prefix,
+                                        &first_genome.quality_control.genome_sha256,
+                                        &second_genome.quality_control.genome_sha256,
+                                        blast_config,
+                                    )?;
+                                    let reverse_exec = stream_blastn_directional(
+                                        &staged_second_genome.fasta_path,
+                                        &staged_first_genome.blastdb_prefix,
+                                        &second_genome.quality_control.genome_sha256,
+                                        &first_genome.quality_control.genome_sha256,
+                                        blast_config,
+                                    )?;
+                                    (forward_exec, reverse_exec)
+                                }
+                                AlignmentBackend::Nucmer(mummer_config) => {
+                                    let first_canonical_fasta =
+                                        first_genome.staged_canonical_fasta.as_ref().unwrap();
+                                    let second_canonical_fasta =
+                                        second_genome.staged_canonical_fasta.as_ref().unwrap();
+                                    let forward_exec = run_nucmer_directional(
+                                        first_canonical_fasta,
+                                        second_canonical_fasta,
+                                        mummer_config,
+                                    )?;
+                                    let reverse_exec = run_nucmer_directional(
+                                        second_canonical_fasta,
+                                        first_canonical_fasta,
+                                        mummer_config,
+                                    )?;
+                                    (forward_exec, reverse_exec)
+                                }
+                            };
+
+                            let gbdp_metrics = compute_gbdp_distances(
+                                first_genome.quality_control.total_length,
+                                second_genome.quality_control.total_length,
+                                &forward_run.stats,
+                                &reverse_run.stats,
+                            );
+
+                            let mut bootstrap_milliseconds = 0u128;
+                            let bootstrap_metrics = if bootstrap_replicates > 0 {
+                                let bootstrap_timer = Instant::now();
+                                let computed_bootstrap = compute_gbdp_bootstrap(
+                                    first_genome.quality_control.total_length,
+                                    second_genome.quality_control.total_length,
+                                    &forward_run.stats,
+                                    &reverse_run.stats,
+                                    pair_identifier,
+                                    bootstrap_replicates,
+                                    &gbdp_metrics,
+                                );
+                                bootstrap_milliseconds = bootstrap_timer.elapsed().as_millis();
+                                Some(computed_bootstrap)
+                            } else {
+                                None
+                            };
+
+                            let delta_gc_percent = (first_genome.quality_control.gc_percentage
+                                - second_genome.quality_control.gc_percentage)
+                                .abs();
+                            let cached_record = CachedPairRecord {
+                                pair_identifier: pair_identifier.clone(),
+                                parameter_hash: parameter_hash.clone(),
+                                first_genome_hash: first_genome
+                                    .quality_control
+                                    .genome_sha256
+                                    .clone(),
+                                second_genome_hash: second_genome
+                                    .quality_control
+                                    .genome_sha256
+                                    .clone(),
+                                distance_d0: gbdp_metrics.distance_d0,
+                                distance_d4: gbdp_metrics.distance_d4,
+                                distance_d6: gbdp_metrics.distance_d6,
+                                total_trimmed_length: gbdp_metrics.total_trimmed_length,
+                                total_identical_bases: gbdp_metrics.total_identical_bases,
+                                raw_hsp_count: gbdp_metrics.raw_hsp_count,
+                                trimmed_hsp_count: gbdp_metrics.trimmed_hsp_count,
+                                first_genome_coverage: gbdp_metrics.first_genome_coverage,
+                                second_genome_coverage: gbdp_metrics.second_genome_coverage,
+                                mean_coverage: gbdp_metrics.mean_coverage,
+                                hsp_identity_percentage: gbdp_metrics.hsp_identity_percentage,
+                                delta_gc_percent,
+                                alignment_engine: engine_tag.clone(),
+                                trim_mode: trim_mode_tag.clone(),
+                                bootstrap_replicates,
+                                bootstrap_metrics,
+                            };
+                            if use_cache {
+                                write_pair_cache(cache_directory, &cached_record)?;
+                            }
+                            Ok((
+                                cached_record,
+                                forward_run.blastn_stream_milliseconds
+                                    + reverse_run.blastn_stream_milliseconds,
+                                forward_run.hsp_trim_milliseconds
+                                    + reverse_run.hsp_trim_milliseconds,
+                                bootstrap_milliseconds,
+                            ))
+                        })();
 
                     match pair_result {
-                        Ok((cached_record, blastn_milliseconds, trim_milliseconds)) => {
+                        Ok((
+                            cached_record,
+                            align_milliseconds,
+                            trim_milliseconds,
+                            bootstrap_milliseconds,
+                        )) => {
                             let elapsed_milliseconds = pair_timer.elapsed().as_millis();
-                            results_mutex.lock().unwrap().push((
-                                pair_identifier.clone(),
+                            results_mutex.lock().unwrap().push(PairWorkerOutput {
+                                pair_identifier: pair_identifier.clone(),
                                 cached_record,
                                 elapsed_milliseconds,
-                                blastn_milliseconds,
+                                align_milliseconds,
                                 trim_milliseconds,
-                            ));
+                                bootstrap_milliseconds,
+                            });
                         }
                         Err(worker_error) => {
                             let mut error_guard = error_mutex.lock().unwrap();
@@ -639,18 +773,18 @@ fn evaluate_pairs(
         }
 
         let mut pair_elapsed_map: HashMap<String, u128> = HashMap::new();
-        for (
-            pair_identifier,
-            cached_record,
-            elapsed_milliseconds,
-            blastn_milliseconds,
-            trim_milliseconds,
-        ) in results_mutex.into_inner().unwrap()
-        {
-            pair_elapsed_map.insert(pair_identifier.clone(), elapsed_milliseconds);
-            run_timings.blastn_stream_milliseconds += blastn_milliseconds;
-            run_timings.hsp_trim_milliseconds += trim_milliseconds;
-            cached_results.insert(pair_identifier, (cached_record, false));
+        for worker_output in results_mutex.into_inner().unwrap() {
+            pair_elapsed_map.insert(
+                worker_output.pair_identifier.clone(),
+                worker_output.elapsed_milliseconds,
+            );
+            run_timings.blastn_stream_milliseconds += worker_output.align_milliseconds;
+            run_timings.hsp_trim_milliseconds += worker_output.trim_milliseconds;
+            run_timings.bootstrap_milliseconds += worker_output.bootstrap_milliseconds;
+            cached_results.insert(
+                worker_output.pair_identifier,
+                (worker_output.cached_record, false),
+            );
         }
 
         let mut output_rows = Vec::with_capacity(pair_tasks.len());
@@ -665,7 +799,7 @@ fn evaluate_pairs(
                     prefilter_status,
                     query_qc,
                     reference_qc,
-                    blast_config,
+                    alignment_backend,
                     skani_hit,
                     qc_thresholds,
                 ));
@@ -702,7 +836,7 @@ fn evaluate_pairs(
                 prefilter_status,
                 query_qc,
                 reference_qc,
-                blast_config,
+                alignment_backend,
                 skani_hit,
                 qc_thresholds,
             ));
@@ -738,15 +872,17 @@ fn print_usage() {
           --hsp-cache-dir <dir>          Optional directional raw HSP cache dir keyed on alignment params only\n\
           --no-cache                     Disable persistent pair & BLASTDB caches\n\
           --jobs <N>                     Concurrent pair workers (default: 1)\n\
-          --threads-per-blast <N>        BLAST -num_threads per worker (default: 1)\n\
+          --engine <blastn|nucmer>       Alignment backend engine (default: blastn)\n\
+          --bootstrap <N>                GBDP trimmed-HSP bootstrap replicates (default: 0 = disabled)\n\
+          --threads-per-blast <N>        Threads per alignment worker (default: 1)\n\
           --trim-mode <mode>             btop_exact (default) | btop_query_only | interval_proportional | interval_query_only | greedy_drop\n\
           --hsp-len-metric <metric>      mean_span (default) | query_span | aln_len\n\
           --min-hsp-len <bp>             Minimum surviving segment length (default: 1)\n\
           --min-mean-cov <float>         Mean coverage threshold below which OK pairs emit LOW_COVERAGE_D4_UNRELIABLE (default: 0.05)\n\
           --min-hsp-total-bp <N>         Optional trimmed HSP bp floor for LOW_COVERAGE_D4_UNRELIABLE (default: 0 = disabled)\n\
           --ani                          Run skani and append skani_ani, skani_af_query, skani_af_ref columns\n\
-          --prefilter-ani <float>        Skip BLAST below skani ANI cutoff (default: 0.0 = disabled)\n\
-          --prefilter-af <float>         Skip BLAST below min(skani_af_query, skani_af_ref) cutoff (default: 0.0 = disabled)\n\
+          --prefilter-ani <float>        Skip alignment below skani ANI cutoff (default: 0.0 = disabled)\n\
+          --prefilter-af <float>         Skip alignment below min(skani_af_query, skani_af_ref) cutoff (default: 0.0 = disabled)\n\
           --skani-bin <path>             Explicit path to skani\n\
           --task <blastn>                BLAST task (default: blastn)\n\
           --evalue <val>                 BLAST evalue threshold (default: 10)\n\
@@ -755,7 +891,8 @@ fn print_usage() {
           --soft-masking <true|false>    BLAST soft masking (default: false)\n\
           --max-target-seqs <N>          BLAST max_target_seqs (default: 100000)\n\
           --blastn-bin <path>            Explicit path to blastn\n\
-          --makeblastdb-bin <path>       Explicit path to makeblastdb\n",
+          --makeblastdb-bin <path>       Explicit path to makeblastdb\n\
+          --nucmer-bin <path>            Explicit path to nucmer\n",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -909,9 +1046,12 @@ fn run_cli() -> Result<(), String> {
     let mut hsp_cache_directory: Option<PathBuf> = None;
     let mut use_cache = true;
     let mut worker_jobs = 1usize;
+    let mut engine_name = "blastn".to_string();
+    let mut bootstrap_replicates = 0usize;
 
     let mut blastn_override: Option<String> = None;
     let mut makeblastdb_override: Option<String> = None;
+    let mut nucmer_override: Option<String> = None;
     let mut task = "blastn".to_string();
     let mut expect_value = "10".to_string();
     let mut word_size: Option<u32> = None;
@@ -1094,6 +1234,29 @@ fn run_cli() -> Result<(), String> {
                     "--makeblastdb-bin",
                 )?)
             }
+            "--nucmer-bin" => {
+                nucmer_override = Some(read_next_argument(
+                    remaining_args,
+                    &mut arg_index,
+                    "--nucmer-bin",
+                )?)
+            }
+            "--engine" => {
+                engine_name = read_next_argument(remaining_args, &mut arg_index, "--engine")?
+                    .to_ascii_lowercase();
+                if engine_name != "blastn" && engine_name != "nucmer" {
+                    return Err(format!(
+                        "Invalid --engine '{}'; expected blastn | nucmer",
+                        engine_name
+                    ));
+                }
+            }
+            "--bootstrap" => {
+                bootstrap_replicates =
+                    read_next_argument(remaining_args, &mut arg_index, "--bootstrap")?
+                        .parse()
+                        .map_err(|parse_error| format!("Invalid --bootstrap: {}", parse_error))?;
+            }
             "--ani" => ani_enabled = true,
             "--prefilter-ani" => {
                 prefilter_ani_cutoff =
@@ -1153,14 +1316,57 @@ fn run_cli() -> Result<(), String> {
     }
 
     let resolved_output_tsv = output_tsv_path.ok_or("Missing required --out <tsv>")?;
-    let blastn_binary = resolve_tool_binary(blastn_override.as_deref(), "BLASTN_BIN", "blastn")?;
-    let makeblastdb_binary = resolve_tool_binary(
-        makeblastdb_override.as_deref(),
-        "MAKEBLASTDB_BIN",
-        "makeblastdb",
-    )?;
-    let blastn_version = query_binary_version(&blastn_binary);
-    let makeblastdb_version = query_binary_version(&makeblastdb_binary);
+    let (alignment_backend, blastn_version, makeblastdb_version, nucmer_version) =
+        if engine_name == "nucmer" {
+            let nucmer_binary =
+                resolve_tool_binary(nucmer_override.as_deref(), "NUCMER_BIN", "nucmer")?;
+            let detected_nucmer_version = query_nucmer_version(&nucmer_binary);
+            let mummer_config = MummerConfig {
+                nucmer_binary,
+                threads_per_worker: threads_per_blast,
+                trim_mode,
+                length_metric,
+                minimum_hsp_length,
+            };
+            (
+                AlignmentBackend::Nucmer(mummer_config),
+                None,
+                None,
+                Some(detected_nucmer_version),
+            )
+        } else {
+            let blastn_binary =
+                resolve_tool_binary(blastn_override.as_deref(), "BLASTN_BIN", "blastn")?;
+            let makeblastdb_binary = resolve_tool_binary(
+                makeblastdb_override.as_deref(),
+                "MAKEBLASTDB_BIN",
+                "makeblastdb",
+            )?;
+            let detected_blastn_version = query_binary_version(&blastn_binary);
+            let detected_makeblastdb_version = query_binary_version(&makeblastdb_binary);
+            let blast_config = BlastConfig {
+                blastn_binary,
+                makeblastdb_binary,
+                task,
+                expect_value,
+                word_size,
+                dust_filter,
+                soft_masking,
+                max_target_seqs,
+                threads_per_blast,
+                extra_args: Vec::new(),
+                trim_mode,
+                length_metric,
+                minimum_hsp_length,
+                hsp_cache_dir: hsp_cache_directory,
+            };
+            (
+                AlignmentBackend::Blast(blast_config),
+                Some(detected_blastn_version),
+                Some(detected_makeblastdb_version),
+                None,
+            )
+        };
 
     let skani_active = ani_enabled || prefilter_ani_cutoff > 0.0 || prefilter_af_cutoff > 0.0;
     let (skani_binary, skani_version) = if skani_active {
@@ -1181,23 +1387,6 @@ fn run_cli() -> Result<(), String> {
     let qc_thresholds = QualityControlThresholds {
         minimum_mean_coverage,
         minimum_hsp_total_bp,
-    };
-
-    let blast_config = BlastConfig {
-        blastn_binary,
-        makeblastdb_binary,
-        task,
-        expect_value,
-        word_size,
-        dust_filter,
-        soft_masking,
-        max_target_seqs,
-        threads_per_blast,
-        extra_args: Vec::new(),
-        trim_mode,
-        length_metric,
-        minimum_hsp_length,
-        hsp_cache_dir: hsp_cache_directory,
     };
 
     let pair_specs: Vec<(PathBuf, PathBuf)> = match subcommand {
@@ -1254,13 +1443,19 @@ fn run_cli() -> Result<(), String> {
         &cache_directory,
         use_cache,
         worker_jobs,
-        &blast_config,
+        bootstrap_replicates,
+        &alignment_backend,
         &skani_config,
         &qc_thresholds,
     )?;
     run_timings.total_elapsed_milliseconds = pipeline_timer.elapsed().as_millis();
 
-    write_tsv_results(&resolved_output_tsv, &pair_rows, include_skani_columns)?;
+    write_tsv_results(
+        &resolved_output_tsv,
+        &pair_rows,
+        include_skani_columns,
+        bootstrap_replicates > 0,
+    )?;
     if let Some(matrix_path) = matrix_output_path {
         write_symmetric_matrix(&matrix_path, &genome_list, &pair_rows, &matrix_metric)?;
     }
@@ -1272,14 +1467,16 @@ fn run_cli() -> Result<(), String> {
             &cache_directory,
             use_cache,
             worker_jobs,
-            &blastn_version,
-            &makeblastdb_version,
+            blastn_version.as_deref(),
+            makeblastdb_version.as_deref(),
+            nucmer_version.as_deref(),
             skani_version.as_deref(),
             ani_enabled,
             prefilter_ani_cutoff,
             prefilter_af_cutoff,
+            bootstrap_replicates,
             &qc_thresholds,
-            &blast_config,
+            alignment_backend.as_manifest_config(),
             &genome_list,
             &pair_rows,
             &run_timings,

@@ -96,6 +96,13 @@ CREATE TABLE IF NOT EXISTS pair_distances (
   skani_ani REAL,
   skani_af_query REAL,
   skani_af_ref REAL,
+  d0_boot_low REAL,
+  d0_boot_high REAL,
+  d4_boot_low REAL,
+  d4_boot_high REAL,
+  d4_boot_sd REAL,
+  d6_boot_low REAL,
+  d6_boot_high REAL,
   updated_utc TEXT NOT NULL,
   PRIMARY KEY (pair_id, param_hash)
 );")
@@ -106,7 +113,14 @@ extra_schema_columns <- list(
   qc_flags = "TEXT",
   skani_ani = "REAL",
   skani_af_query = "REAL",
-  skani_af_ref = "REAL"
+  skani_af_ref = "REAL",
+  d0_boot_low = "REAL",
+  d0_boot_high = "REAL",
+  d4_boot_low = "REAL",
+  d4_boot_high = "REAL",
+  d4_boot_sd = "REAL",
+  d6_boot_low = "REAL",
+  d6_boot_high = "REAL"
 )
 for (column_name in names(extra_schema_columns)) {
   if (!column_name %in% existing_columns) {
@@ -135,6 +149,22 @@ CREATE TABLE IF NOT EXISTS runs (
 
 timestamp_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
+extract_scalar_character <- function(raw_value) {
+  if (is.null(raw_value) || length(raw_value) == 0L || is.na(raw_value[[1L]])) {
+    NA_character_
+  } else {
+    as.character(raw_value[[1L]])
+  }
+}
+
+extract_scalar_integer <- function(raw_value) {
+  if (is.null(raw_value) || length(raw_value) == 0L || is.na(raw_value[[1L]])) {
+    NA_integer_
+  } else {
+    as.integer(raw_value[[1L]])
+  }
+}
+
 dbBegin(sqlite_connection)
 tryCatch({
   if (!"status" %in% names(pair_table)) pair_table[, status := "OK"]
@@ -144,6 +174,19 @@ tryCatch({
   if (!"skani_ani" %in% names(pair_table)) pair_table[, skani_ani := NA_real_]
   if (!"skani_af_query" %in% names(pair_table)) pair_table[, skani_af_query := NA_real_]
   if (!"skani_af_ref" %in% names(pair_table)) pair_table[, skani_af_ref := NA_real_]
+  for (bootstrap_column in c(
+    "d0_boot_low",
+    "d0_boot_high",
+    "d4_boot_low",
+    "d4_boot_high",
+    "d4_boot_sd",
+    "d6_boot_low",
+    "d6_boot_high"
+  )) {
+    if (!bootstrap_column %in% names(pair_table)) {
+      pair_table[, (bootstrap_column) := NA_real_]
+    }
+  }
 
   storable_pair_table <- copy(pair_table[status == "OK" | grepl("^PREFILTERED_", status)])
   if (nrow(storable_pair_table) > 0L) {
@@ -159,9 +202,11 @@ tryCatch({
         len_query, len_ref, contigs_query, contigs_ref, gc_query, gc_ref, delta_gc,
         d0, d4, d6, hsp_count_raw, hsp_count_trimmed, hsp_len_sum, ident_sum,
         cov_query, cov_ref, mean_cov, hsp_ident_pct, engine, trim_mode, status, qc_flags,
-        cache_hit, elapsed_ms, skani_ani, skani_af_query, skani_af_ref, updated_utc
+        cache_hit, elapsed_ms, skani_ani, skani_af_query, skani_af_ref,
+        d0_boot_low, d0_boot_high, d4_boot_low, d4_boot_high, d4_boot_sd, d6_boot_low, d6_boot_high,
+        updated_utc
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
       ON CONFLICT(pair_id, param_hash) DO UPDATE SET
         query_label = excluded.query_label,
@@ -229,6 +274,34 @@ tryCatch({
         skani_ani = COALESCE(excluded.skani_ani, pair_distances.skani_ani),
         skani_af_query = COALESCE(excluded.skani_af_query, pair_distances.skani_af_query),
         skani_af_ref = COALESCE(excluded.skani_af_ref, pair_distances.skani_af_ref),
+        d0_boot_low = CASE
+          WHEN pair_distances.status = 'OK' AND excluded.status != 'OK' THEN pair_distances.d0_boot_low
+          ELSE COALESCE(excluded.d0_boot_low, pair_distances.d0_boot_low)
+        END,
+        d0_boot_high = CASE
+          WHEN pair_distances.status = 'OK' AND excluded.status != 'OK' THEN pair_distances.d0_boot_high
+          ELSE COALESCE(excluded.d0_boot_high, pair_distances.d0_boot_high)
+        END,
+        d4_boot_low = CASE
+          WHEN pair_distances.status = 'OK' AND excluded.status != 'OK' THEN pair_distances.d4_boot_low
+          ELSE COALESCE(excluded.d4_boot_low, pair_distances.d4_boot_low)
+        END,
+        d4_boot_high = CASE
+          WHEN pair_distances.status = 'OK' AND excluded.status != 'OK' THEN pair_distances.d4_boot_high
+          ELSE COALESCE(excluded.d4_boot_high, pair_distances.d4_boot_high)
+        END,
+        d4_boot_sd = CASE
+          WHEN pair_distances.status = 'OK' AND excluded.status != 'OK' THEN pair_distances.d4_boot_sd
+          ELSE COALESCE(excluded.d4_boot_sd, pair_distances.d4_boot_sd)
+        END,
+        d6_boot_low = CASE
+          WHEN pair_distances.status = 'OK' AND excluded.status != 'OK' THEN pair_distances.d6_boot_low
+          ELSE COALESCE(excluded.d6_boot_low, pair_distances.d6_boot_low)
+        END,
+        d6_boot_high = CASE
+          WHEN pair_distances.status = 'OK' AND excluded.status != 'OK' THEN pair_distances.d6_boot_high
+          ELSE COALESCE(excluded.d6_boot_high, pair_distances.d6_boot_high)
+        END,
         updated_utc = excluded.updated_utc;
     ")
     tryCatch({
@@ -266,6 +339,13 @@ tryCatch({
         as.numeric(deduplicated_pairs$skani_ani),
         as.numeric(deduplicated_pairs$skani_af_query),
         as.numeric(deduplicated_pairs$skani_af_ref),
+        as.numeric(deduplicated_pairs$d0_boot_low),
+        as.numeric(deduplicated_pairs$d0_boot_high),
+        as.numeric(deduplicated_pairs$d4_boot_low),
+        as.numeric(deduplicated_pairs$d4_boot_high),
+        as.numeric(deduplicated_pairs$d4_boot_sd),
+        as.numeric(deduplicated_pairs$d6_boot_low),
+        as.numeric(deduplicated_pairs$d6_boot_high),
         rep(timestamp_utc, nrow(deduplicated_pairs))
       ))
     }, finally = dbClearResult(pair_statement))
@@ -324,15 +404,15 @@ tryCatch({
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
       ", params = list(
         run_identifier,
-        as.character(manifest_object$mode),
-        as.character(manifest_object$tool_version),
-        as.character(manifest_object$blastn_version),
-        as.character(manifest_object$parameters$param_hash),
-        as.integer(manifest_object$parallelism$workers),
-        as.integer(manifest_object$parallelism$threads_per_blast),
-        as.integer(manifest_object$summary$pairs_evaluated),
-        as.integer(manifest_object$summary$cache_hits),
-        as.integer(manifest_object$summary$total_elapsed_ms),
+        extract_scalar_character(manifest_object$mode),
+        extract_scalar_character(manifest_object$tool_version),
+        extract_scalar_character(manifest_object$blastn_version),
+        extract_scalar_character(manifest_object$parameters$param_hash),
+        extract_scalar_integer(manifest_object$parallelism$workers),
+        extract_scalar_integer(manifest_object$parallelism$threads_per_blast),
+        extract_scalar_integer(manifest_object$summary$pairs_evaluated),
+        extract_scalar_integer(manifest_object$summary$cache_hits),
+        extract_scalar_integer(manifest_object$summary$total_elapsed_ms),
         raw_manifest_text,
         timestamp_utc
       ))

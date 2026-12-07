@@ -392,12 +392,38 @@ if (nrow(undirected_edges) == 0L) {
 }
 
 planned_jobs <- plan_star_hubs(undirected_edges, size_bytes_lookup, cli_options$`max-refs-per-job`)
+if (length(planned_jobs) > 1L) {
+  job_s2_counts <- vapply(planned_jobs, function(job_spec) {
+    sum(grepl("^S2", job_spec$pair_strata))
+  }, integer(1))
+  job_has_s2 <- as.integer(job_s2_counts > 0L)
+  job_ref_counts <- vapply(planned_jobs, function(job_spec) {
+    length(job_spec$reference_stems)
+  }, integer(1))
+  job_upload_bytes <- vapply(planned_jobs, function(job_spec) {
+    size_bytes_lookup[[job_spec$query_stem]] + sum(vapply(
+      job_spec$reference_stems,
+      function(ref_stem) size_bytes_lookup[[ref_stem]],
+      numeric(1)
+    ))
+  }, numeric(1))
+  job_query_stems <- vapply(planned_jobs, function(job_spec) job_spec$query_stem, character(1))
+  roi_order <- order(-job_has_s2, -job_s2_counts, -job_ref_counts, job_upload_bytes, job_query_stems)
+  planned_jobs <- planned_jobs[roi_order]
+}
+
 s2_edges <- undirected_edges[grepl("^S2", stratum)]
 s2_job_count <- if (nrow(s2_edges) > 0L) {
   length(plan_star_hubs(s2_edges, size_bytes_lookup, cli_options$`max-refs-per-job`))
 } else {
   0L
 }
+
+total_unique_pairs <- nrow(undirected_edges)
+job_pair_counts <- vapply(planned_jobs, function(job_spec) length(job_spec$reference_stems), integer(1))
+job_s2_covered_counts <- vapply(planned_jobs, function(job_spec) sum(grepl("^S2", job_spec$pair_strata)), integer(1))
+cumulative_pair_totals <- cumsum(job_pair_counts)
+cumulative_pct_values <- round(100.0 * cumulative_pair_totals / total_unique_pairs, 2)
 
 output_dir <- cli_options$`out-dir`
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
@@ -407,18 +433,53 @@ if (length(existing_job_dirs) > 0L) {
   unlink(existing_job_dirs, recursive = TRUE, force = TRUE)
 }
 
+roi_milestone_lines <- character(0)
+if (any(job_s2_covered_counts > 0L)) {
+  last_s2_job_index <- max(which(job_s2_covered_counts > 0L))
+  roi_milestone_lines <- c(
+    roi_milestone_lines,
+    sprintf(
+      "  - **S2 Species Boundary Complete (Job %d):** %d/%d S2 pairs + %d/%d total pairs (%.2f%%)",
+      last_s2_job_index,
+      sum(job_s2_covered_counts),
+      nrow(s2_edges),
+      cumulative_pair_totals[last_s2_job_index],
+      total_unique_pairs,
+      cumulative_pct_values[last_s2_job_index]
+    )
+  )
+}
+for (milestone_k in c(5L, 8L, 10L, 15L)) {
+  if (length(planned_jobs) >= milestone_k) {
+    roi_milestone_lines <- c(
+      roi_milestone_lines,
+      sprintf(
+        "  - **Top %d Jobs:** %d/%d pairs (%.2f%%) incl. %d/%d S2 pairs",
+        milestone_k,
+        cumulative_pair_totals[milestone_k],
+        total_unique_pairs,
+        cumulative_pct_values[milestone_k],
+        sum(job_s2_covered_counts[seq_len(milestone_k)]),
+        nrow(s2_edges)
+      )
+    )
+  }
+}
+
 plan_rows <- vector("list", length(planned_jobs))
 checklist_lines <- c(
-  "# GGDC 3.0 Star-Hub Submission Checklist",
+  "# GGDC 3.0 Star-Hub Submission Checklist (ROI-Prioritized)",
   "",
   sprintf("- Source manifest: `%s`", manifest_path),
-  sprintf("- Total unique non-self pairs covered: **%d** across **%d** unique genomes", nrow(undirected_edges), length(path_lookup)),
+  sprintf("- Total unique non-self pairs covered: **%d** across **%d** unique genomes", total_unique_pairs, length(path_lookup)),
   sprintf("- Minimal GGDC 3.0 web jobs required (max %d references/job): **%d**", cli_options$`max-refs-per-job`, length(planned_jobs)),
   if (s2_job_count > 0L) {
     sprintf("- Minimal GGDC 3.0 web jobs for `S2_species_boundary` alone (%d pairs): **%d**", nrow(s2_edges), s2_job_count)
   } else {
     NULL
   },
+  "- Priority ordering: `S2` species-boundary hubs first, then largest multi-reference star hubs (`n_references` DESC), then smallest upload footprint (`total_upload_mb` ASC).",
+  if (length(roi_milestone_lines) > 0L) c("- Cumulative ROI milestones:", roi_milestone_lines) else NULL,
   "",
   "## Submission Jobs",
   ""
@@ -475,11 +536,17 @@ for (job_index in seq_along(planned_jobs)) {
 
   total_upload_mb <- round(total_bytes / 1e6, 3)
   unique_strata <- paste(sort(unique(job_spec$pair_strata)), collapse = ";")
+  s2_covered <- job_s2_covered_counts[job_index]
+  cum_pairs <- cumulative_pair_totals[job_index]
+  cum_pct <- cumulative_pct_values[job_index]
 
   plan_rows[[job_index]] <- data.table(
     job_id = job_identifier,
     query_fasta = query_source_path,
     n_references = length(reference_stems),
+    s2_pairs_covered = s2_covered,
+    cumulative_pairs_covered = cum_pairs,
+    cumulative_pct_covered = cum_pct,
     reference_fastas = paste(reference_display_paths, collapse = ";"),
     covered_pairs = paste(covered_pair_labels, collapse = ";"),
     covered_strata = unique_strata,
@@ -488,8 +555,18 @@ for (job_index in seq_along(planned_jobs)) {
 
   checklist_lines <- c(
     checklist_lines,
-    sprintf("- [ ] **%s**: 1 query (`%s`) vs **%d** reference(s) (%.2f MB) [%s]",
-            job_identifier, basename(query_source_path), length(reference_stems), total_upload_mb, unique_strata)
+    sprintf(
+      "- [ ] **%s**: 1 query (`%s`) vs **%d** reference(s) (%.2f MB | S2: %d | cum: %d/%d [%.2f%%]) [%s]",
+      job_identifier,
+      basename(query_source_path),
+      length(reference_stems),
+      total_upload_mb,
+      s2_covered,
+      cum_pairs,
+      total_unique_pairs,
+      cum_pct,
+      unique_strata
+    )
   )
 }
 

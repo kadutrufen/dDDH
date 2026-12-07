@@ -152,9 +152,20 @@ FASTA QC + SHA256  ──▶  [Optional Prefilter: skani]
                 [R GLM Calibrator & Validation Suite]
 ```
 
-- **Per-Genome DB Cache:** `04_results/cache/blastdb/<genome_sha256>/blastdb.*` built atomically (`tempdir` + `fs::rename`), shared safely across concurrent workers.
-- **Per-Pair Result Cache:** `04_results/cache/pairs/<pair_id[0..2]>/<pair_id>__<param_hash>.json`, where `param_hash = SHA256(canonical_engine_and_trim_params)`. Any parameter tweak invalidates only affected parameter keys.
+- **Modular Aligner Backends (`--engine`):** Supports `--engine blastn` (default) and experimental `--engine nucmer` (`MUMmer4`, see Section 6.1). Each backend emits a distinct `param_hash` and uses isolated staging directories (`blastdb/` vs. `canonical_fasta/`) so cached results never collide.
+- **Per-Genome DB Cache (`blastn`):** `04_results/cache/blastdb/<genome_sha256>/blastdb.*` built atomically (`tempdir` + `fs::rename`), shared safely across concurrent workers. `nucmer` stages only `04_results/cache/canonical_fasta/<genome_sha256>/genome.fna`.
+- **Per-Pair Result Cache:** `04_results/cache/pairs/<pair_id[0..2]>/<pair_id>__<param_hash>.json`, where `param_hash = SHA256(canonical_engine_and_trim_params)`. Any parameter tweak invalidates only affected parameter keys. When `--bootstrap <N>` is requested (`N > 0`), cache entries with differing/absent bootstrap counts automatically trigger recomputation and atomic upgrade.
 - **SQLite & Parquet Store:** `04_results/pair_cache.sqlite` (tables `genomes`, `pair_distances`, `runs` keyed on `(pair_id, param_hash)`) + optional Parquet export via `arrow`.
+
+### 6.1 MUMmer4 (`nucmer`) Engine (`--engine nucmer`)
+- Executes reciprocal `nucmer --maxmatch` (configured by `--threads-per-blast`, default `1`, inside an isolated per-invocation RAII temp directory via `--nucmer-bin` / `$NUCMER_BIN` / `PATH`) against canonicalized staged FASTAs (`c000001`, ...).
+- Parses the native `<prefix>.delta` output directly in pure Rust (avoiding lossy `show-coords` `%IDY` rounding): for each alignment record with 1-based endpoints `(q_start, q_end, s_start, s_end)`, signed indel offsets determine exact alignment gap counts (`query_gaps` from negative offsets, `subject_gaps` from positive offsets), verifying `alignment_length = query_span + query_gaps == subject_span + subject_gaps` and exact matches `identical_count = alignment_length - total_errors`.
+- Priority ranking uses `bit_score = max(0, 2 * identical_count - 3 * total_errors)`. Because `.delta` files do not contain base-level `BTOP` strings, `btop_exact` and `btop_query_only` map transparently to `interval_proportional` and `interval_query_only` (recorded in `trim_mode`, `param_hash`, and `run_manifest.json`).
+
+### 6.2 Pure-Rust GBDP HSP Pseudo-Bootstrapping (`--bootstrap <N>`)
+- Pools all accepted trimmed HSP segments `(segment_length, clamped_identities)` from both canonical directions (`G1 -> G2` followed by `G2 -> G1`) in deterministic order.
+- Resamples `K = len(pooled)` segments with replacement `N` times using a pure-`std` `SplitMix64` PRNG seeded deterministically from the 256-bit `pair_id` SHA-256 digest (`seed = fold(word_0..word_3)`), ensuring bit-for-bit reproducibility and `(A, B) == (B, A)` input-order symmetry.
+- Emits seven additional columns when `N > 0`: `d0_boot_low`, `d0_boot_high`, `d4_boot_low`, `d4_boot_high` (2.5% and 97.5% linear-interpolated Type-7 empirical percentiles), `d4_boot_sd` (sample standard deviation across replicates), and `d6_boot_low`, `d6_boot_high`. All seven columns persist to JSON cache, SQLite (`pair_distances`), and Parquet (`NA` on `PREFILTERED_*` rows).
 
 ---
 

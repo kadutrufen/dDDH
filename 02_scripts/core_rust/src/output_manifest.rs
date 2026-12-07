@@ -7,6 +7,8 @@ use std::path::Path;
 
 use crate::blast_aligner::BlastConfig;
 use crate::fasta_parser::GenomeQualityControl;
+use crate::hsp_trimming::BootstrapMetrics;
+use crate::mummer_aligner::MummerConfig;
 
 #[derive(Clone, Copy, Debug)]
 pub struct QualityControlThresholds {
@@ -109,6 +111,7 @@ pub struct PairOutputRow {
     pub skani_ani: Option<f64>,
     pub skani_af_query: Option<f64>,
     pub skani_af_ref: Option<f64>,
+    pub bootstrap_metrics: Option<BootstrapMetrics>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -119,6 +122,13 @@ pub struct RunTimings {
     pub makedb_milliseconds: u128,
     pub blastn_stream_milliseconds: u128,
     pub hsp_trim_milliseconds: u128,
+    pub bootstrap_milliseconds: u128,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ManifestEngineConfig<'config> {
+    Blast(&'config BlastConfig),
+    Nucmer(&'config MummerConfig),
 }
 
 pub fn escape_json_string(raw_text: &str) -> String {
@@ -157,6 +167,7 @@ pub fn write_tsv_results(
     output_path: &Path,
     pair_rows: &[PairOutputRow],
     include_skani_columns: bool,
+    include_bootstrap_columns: bool,
 ) -> Result<(), String> {
     if let Some(parent_directory) = output_path.parent() {
         if !parent_directory.as_os_str().is_empty() {
@@ -180,11 +191,17 @@ pub fn write_tsv_results(
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     if include_skani_columns {
-        writeln!(buffered_writer, "\tskani_ani\tskani_af_query\tskani_af_ref")
+        write!(buffered_writer, "\tskani_ani\tskani_af_query\tskani_af_ref")
             .map_err(|io_error| format!("Write error: {}", io_error))?;
-    } else {
-        writeln!(buffered_writer).map_err(|io_error| format!("Write error: {}", io_error))?;
     }
+    if include_bootstrap_columns {
+        write!(
+            buffered_writer,
+            "\td0_boot_low\td0_boot_high\td4_boot_low\td4_boot_high\td4_boot_sd\td6_boot_low\td6_boot_high"
+        )
+        .map_err(|io_error| format!("Write error: {}", io_error))?;
+    }
+    writeln!(buffered_writer).map_err(|io_error| format!("Write error: {}", io_error))?;
 
     for pair_row in pair_rows {
         write!(
@@ -223,7 +240,7 @@ pub fn write_tsv_results(
         )
         .map_err(|io_error| format!("Write error: {}", io_error))?;
         if include_skani_columns {
-            writeln!(
+            write!(
                 buffered_writer,
                 "\t{}\t{}\t{}",
                 format_optional_float(pair_row.skani_ani, 4),
@@ -231,9 +248,27 @@ pub fn write_tsv_results(
                 format_optional_float(pair_row.skani_af_ref, 4),
             )
             .map_err(|io_error| format!("Write error: {}", io_error))?;
-        } else {
-            writeln!(buffered_writer).map_err(|io_error| format!("Write error: {}", io_error))?;
         }
+        if include_bootstrap_columns {
+            if let Some(boot_vals) = pair_row.bootstrap_metrics {
+                write!(
+                    buffered_writer,
+                    "\t{:.8}\t{:.8}\t{:.8}\t{:.8}\t{:.8}\t{:.8}\t{:.8}",
+                    boot_vals.d0_boot_low,
+                    boot_vals.d0_boot_high,
+                    boot_vals.d4_boot_low,
+                    boot_vals.d4_boot_high,
+                    boot_vals.d4_boot_sd,
+                    boot_vals.d6_boot_low,
+                    boot_vals.d6_boot_high,
+                )
+                .map_err(|io_error| format!("Write error: {}", io_error))?;
+            } else {
+                write!(buffered_writer, "\tNA\tNA\tNA\tNA\tNA\tNA\tNA")
+                    .map_err(|io_error| format!("Write error: {}", io_error))?;
+            }
+        }
+        writeln!(buffered_writer).map_err(|io_error| format!("Write error: {}", io_error))?;
     }
     buffered_writer
         .flush()
@@ -366,14 +401,16 @@ pub fn write_run_manifest(
     cache_directory: &Path,
     use_cache: bool,
     worker_jobs: usize,
-    blastn_version: &str,
-    makeblastdb_version: &str,
+    blastn_version: Option<&str>,
+    makeblastdb_version: Option<&str>,
+    nucmer_version: Option<&str>,
     skani_version: Option<&str>,
     ani_enabled: bool,
     prefilter_ani_cutoff: f64,
     prefilter_af_cutoff: f64,
+    bootstrap_replicates: usize,
     qc_thresholds: &QualityControlThresholds,
-    blast_config: &BlastConfig,
+    engine_config: ManifestEngineConfig<'_>,
     genome_list: &[GenomeQualityControl],
     pair_rows: &[PairOutputRow],
     run_timings: &RunTimings,
@@ -449,24 +486,59 @@ pub fn write_run_manifest(
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(buffered_writer, "  \"cache_enabled\": {},", use_cache)
         .map_err(|io_error| format!("Write error: {}", io_error))?;
+    let (engine_name, threads_per_worker, parameter_hash, trim_mode_str, len_metric_str, min_hsp_len) =
+        match engine_config {
+            ManifestEngineConfig::Blast(blast_config) => (
+                "blastn",
+                blast_config.threads_per_blast,
+                blast_config.parameter_hash(),
+                blast_config.trim_mode.as_str(),
+                blast_config.length_metric.as_str(),
+                blast_config.minimum_hsp_length,
+            ),
+            ManifestEngineConfig::Nucmer(mummer_config) => (
+                "nucmer",
+                mummer_config.threads_per_worker,
+                mummer_config.parameter_hash(),
+                mummer_config.effective_trim_mode().as_str(),
+                mummer_config.length_metric.as_str(),
+                mummer_config.minimum_hsp_length,
+            ),
+        };
+    let format_nullable_str = |optional_text: Option<&str>| -> String {
+        optional_text
+            .map(|text_val| format!("\"{}\"", escape_json_string(text_val)))
+            .unwrap_or_else(|| "null".to_string())
+    };
+
     writeln!(
         buffered_writer,
-        "  \"blastn_version\": \"{}\",",
-        escape_json_string(blastn_version)
+        "  \"engine\": \"{}\",",
+        escape_json_string(engine_name)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
-        "  \"makeblastdb_version\": \"{}\",",
-        escape_json_string(makeblastdb_version)
+        "  \"blastn_version\": {},",
+        format_nullable_str(blastn_version)
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "  \"makeblastdb_version\": {},",
+        format_nullable_str(makeblastdb_version)
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "  \"nucmer_version\": {},",
+        format_nullable_str(nucmer_version)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
         "  \"skani_version\": {},",
-        skani_version
-            .map(|version_str| format!("\"{}\"", escape_json_string(version_str)))
-            .unwrap_or_else(|| "null".to_string())
+        format_nullable_str(skani_version)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(buffered_writer, "  \"parallelism\": {{")
@@ -476,13 +548,13 @@ pub fn write_run_manifest(
     writeln!(
         buffered_writer,
         "    \"threads_per_blast\": {},",
-        blast_config.threads_per_blast
+        threads_per_worker
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
         "    \"total_threads_budget\": {}",
-        worker_jobs * (blast_config.threads_per_blast as usize)
+        worker_jobs * (threads_per_worker as usize)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(buffered_writer, "  }},").map_err(|io_error| format!("Write error: {}", io_error))?;
@@ -491,65 +563,85 @@ pub fn write_run_manifest(
         .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
+        "    \"engine\": \"{}\",",
+        escape_json_string(engine_name)
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
         "    \"param_hash\": \"{}\",",
-        blast_config.parameter_hash()
+        parameter_hash
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
-    writeln!(
-        buffered_writer,
-        "    \"task\": \"{}\",",
-        escape_json_string(&blast_config.task)
-    )
-    .map_err(|io_error| format!("Write error: {}", io_error))?;
-    writeln!(
-        buffered_writer,
-        "    \"evalue\": \"{}\",",
-        escape_json_string(&blast_config.expect_value)
-    )
-    .map_err(|io_error| format!("Write error: {}", io_error))?;
-    writeln!(
-        buffered_writer,
-        "    \"word_size\": {},",
-        blast_config
-            .word_size
-            .map(|word_len| word_len.to_string())
-            .unwrap_or_else(|| "null".to_string())
-    )
-    .map_err(|io_error| format!("Write error: {}", io_error))?;
-    writeln!(
-        buffered_writer,
-        "    \"dust\": \"{}\",",
-        escape_json_string(&blast_config.dust_filter)
-    )
-    .map_err(|io_error| format!("Write error: {}", io_error))?;
-    writeln!(
-        buffered_writer,
-        "    \"soft_masking\": \"{}\",",
-        escape_json_string(&blast_config.soft_masking)
-    )
-    .map_err(|io_error| format!("Write error: {}", io_error))?;
-    writeln!(
-        buffered_writer,
-        "    \"max_target_seqs\": {},",
-        blast_config.max_target_seqs
-    )
-    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    match engine_config {
+        ManifestEngineConfig::Blast(blast_config) => {
+            writeln!(
+                buffered_writer,
+                "    \"task\": \"{}\",",
+                escape_json_string(&blast_config.task)
+            )
+            .map_err(|io_error| format!("Write error: {}", io_error))?;
+            writeln!(
+                buffered_writer,
+                "    \"evalue\": \"{}\",",
+                escape_json_string(&blast_config.expect_value)
+            )
+            .map_err(|io_error| format!("Write error: {}", io_error))?;
+            writeln!(
+                buffered_writer,
+                "    \"word_size\": {},",
+                blast_config
+                    .word_size
+                    .map(|word_len| word_len.to_string())
+                    .unwrap_or_else(|| "null".to_string())
+            )
+            .map_err(|io_error| format!("Write error: {}", io_error))?;
+            writeln!(
+                buffered_writer,
+                "    \"dust\": \"{}\",",
+                escape_json_string(&blast_config.dust_filter)
+            )
+            .map_err(|io_error| format!("Write error: {}", io_error))?;
+            writeln!(
+                buffered_writer,
+                "    \"soft_masking\": \"{}\",",
+                escape_json_string(&blast_config.soft_masking)
+            )
+            .map_err(|io_error| format!("Write error: {}", io_error))?;
+            writeln!(
+                buffered_writer,
+                "    \"max_target_seqs\": {},",
+                blast_config.max_target_seqs
+            )
+            .map_err(|io_error| format!("Write error: {}", io_error))?;
+        }
+        ManifestEngineConfig::Nucmer(_mummer_config) => {
+            writeln!(buffered_writer, "    \"nucmer_mode\": \"maxmatch\",")
+                .map_err(|io_error| format!("Write error: {}", io_error))?;
+        }
+    }
     writeln!(
         buffered_writer,
         "    \"trim_mode\": \"{}\",",
-        blast_config.trim_mode.as_str()
+        trim_mode_str
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
         "    \"hsp_len_metric\": \"{}\",",
-        blast_config.length_metric.as_str()
+        len_metric_str
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
         "    \"min_hsp_len\": {},",
-        blast_config.minimum_hsp_length
+        min_hsp_len
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "    \"bootstrap_replicates\": {},",
+        bootstrap_replicates
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(buffered_writer, "    \"ani_enabled\": {},", ani_enabled)
@@ -644,8 +736,20 @@ pub fn write_run_manifest(
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
-        "    \"hsp_trim_ms_sum\": {}",
+        "    \"align_ms_sum\": {},",
+        run_timings.blastn_stream_milliseconds
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "    \"hsp_trim_ms_sum\": {},",
         run_timings.hsp_trim_milliseconds
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "    \"bootstrap_ms_sum\": {}",
+        run_timings.bootstrap_milliseconds
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(buffered_writer, "  }},").map_err(|io_error| format!("Write error: {}", io_error))?;

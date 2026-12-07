@@ -232,6 +232,74 @@ pub fn ensure_staged_genome(
     })
 }
 
+/// Atomically stage a canonicalized genome FASTA (without invoking makeblastdb) under
+/// `fasta_staging_root/<genome_sha256>/genome.fna` for alignment engines like nucmer.
+pub fn ensure_staged_canonical_fasta(
+    genome_qc: &GenomeQualityControl,
+    fasta_staging_root: &Path,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(fasta_staging_root).map_err(|io_error| {
+        format!(
+            "Failed creating canonical FASTA staging dir {}: {}",
+            fasta_staging_root.display(),
+            io_error
+        )
+    })?;
+
+    let target_directory = fasta_staging_root.join(&genome_qc.genome_sha256);
+    let ready_marker_path = target_directory.join(".ready");
+    let staged_fasta_path = target_directory.join("genome.fna");
+
+    if ready_marker_path.is_file() && staged_fasta_path.is_file() {
+        return Ok(staged_fasta_path);
+    }
+
+    let sequence_id = TEMP_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp_directory = fasta_staging_root.join(format!(
+        ".tmp.{}.{}_{}",
+        &genome_qc.genome_sha256[..12],
+        std::process::id(),
+        sequence_id
+    ));
+    if temp_directory.exists() {
+        let _remove_result = fs::remove_dir_all(&temp_directory);
+    }
+    fs::create_dir_all(&temp_directory).map_err(|io_error| {
+        format!(
+            "Failed creating temp canonical FASTA dir {}: {}",
+            temp_directory.display(),
+            io_error
+        )
+    })?;
+
+    let temp_fasta_path = temp_directory.join("genome.fna");
+    let build_result = (|| -> Result<(), String> {
+        write_canonical_fasta(genome_qc, &temp_fasta_path)?;
+        fs::write(temp_directory.join(".ready"), b"ok\n")
+            .map_err(|io_error| format!("Failed writing .ready marker: {}", io_error))?;
+        Ok(())
+    })();
+
+    if let Err(build_error) = build_result {
+        let _remove_result = fs::remove_dir_all(&temp_directory);
+        return Err(build_error);
+    }
+
+    if let Err(rename_error) = fs::rename(&temp_directory, &target_directory) {
+        let _remove_result = fs::remove_dir_all(&temp_directory);
+        if !ready_marker_path.is_file() || !staged_fasta_path.is_file() {
+            return Err(format!(
+                "Failed committing staged canonical FASTA {} -> {}: {}",
+                temp_directory.display(),
+                target_directory.display(),
+                rename_error
+            ));
+        }
+    }
+
+    Ok(staged_fasta_path)
+}
+
 pub struct DirectionalRunTiming {
     pub stats: DirectionalStats,
     pub blastn_stream_milliseconds: u128,
