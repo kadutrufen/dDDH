@@ -30,6 +30,10 @@ work/
 !01_data/ggdc_benchmark/milestone2_ggdc_template.tsv
 !01_data/ggdc_benchmark/pilot_8pairs_ggdc_filled.tsv
 !01_data/ggdc_benchmark/milestone2_dense_hubs_manifest.tsv
+!01_data/ggdc_benchmark/milestone2_n56_manifest.tsv
+!01_data/ggdc_benchmark/milestone2_n56_ggdc_filled.tsv
+!02_scripts/R/models/ggdc3_calibrated_n56.rds
+!02_scripts/R/models/ggdc3_calibrated_n56.json
 
 # OS, editor, and R/Python scratch files
 *~

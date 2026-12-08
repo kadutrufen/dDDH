@@ -8,6 +8,7 @@ nextflow.enable.dsl = 2
  * 04_results/pair_cache.sqlite + Parquet, and optionally builds FastME trees.
  */
 
+params.preset                  = "ggdc3"
 params.pairs_manifest          = null
 params.batch_size              = 25
 params.max_concurrent_batches  = 50
@@ -15,10 +16,11 @@ params.threads_per_blast       = 1
 params.engine                  = "blastn"
 params.word_size               = null
 params.bootstrap               = 0
-params.trim_mode               = "btop_exact"
+params.hsp_len_metric          = null
+params.trim_mode               = null
 params.evalue                  = "10"
-params.dust                    = "no"
-params.soft_masking            = "false"
+params.dust                    = null
+params.soft_masking            = null
 params.ani                     = false
 params.prefilter_ani           = 0.0
 params.prefilter_af            = 0.0
@@ -29,6 +31,8 @@ params.cache_dir               = "${projectDir}/../../04_results/cache"
 params.sqlite_path             = "${projectDir}/../../04_results/pair_cache.sqlite"
 params.dddh_bin                = "dddh-core"
 params.r_scripts_dir           = "${projectDir}/../R"
+params.calibrate               = false
+params.calibrate_model         = null
 params.build_tree              = false
 params.use_scratch_cache       = false
 
@@ -79,6 +83,10 @@ process RUN_BATCH_CHUNK {
     path "${chunk_tsv.baseName}.manifest.json", emit: manifest
 
     script:
+    def preset_name = params.preset.toString()
+    if (!(preset_name in ["ggdc3", "legacy-w11"])) {
+        error "Invalid --preset '${preset_name}'. Expected 'ggdc3' or 'legacy-w11'."
+    }
     def cache_root_dir = (System.getenv('SCRATCHDIR') && params.use_scratch_cache)
         ? "\$SCRATCHDIR/dddh_cache"
         : "${params.cache_dir}"
@@ -90,9 +98,24 @@ process RUN_BATCH_CHUNK {
         ? "--prefilter-af ${params.prefilter_af}"
         : ""
     def engine_flag = "--engine ${params.engine}"
-    def word_size_flag = (params.word_size != null && params.word_size.toString().trim() != "")
-        ? "--word-size ${params.word_size}"
+    def resolved_word_size = (params.word_size != null && params.word_size.toString().trim() != "")
+        ? params.word_size.toString()
+        : ((preset_name == "ggdc3" && params.engine.toString() == "blastn") ? "38" : null)
+    def word_size_flag = resolved_word_size != null
+        ? "--word-size ${resolved_word_size}"
         : ""
+    def resolved_hsp_metric = (params.hsp_len_metric != null && params.hsp_len_metric.toString().trim() != "")
+        ? params.hsp_len_metric.toString()
+        : (preset_name == "ggdc3" ? "aln_len" : "mean_span")
+    def resolved_trim_mode = (params.trim_mode != null && params.trim_mode.toString().trim() != "")
+        ? params.trim_mode.toString()
+        : "btop_exact"
+    def resolved_dust = (params.dust != null && params.dust.toString().trim() != "")
+        ? params.dust.toString()
+        : "no"
+    def resolved_soft_mask = (params.soft_masking != null && params.soft_masking.toString().trim() != "")
+        ? params.soft_masking.toString()
+        : "false"
     def bootstrap_flag = params.bootstrap.toString().toInteger() > 0
         ? "--bootstrap ${params.bootstrap}"
         : ""
@@ -110,10 +133,11 @@ process RUN_BATCH_CHUNK {
       --jobs 1 \
       ${engine_flag} \
       --threads-per-blast ${params.threads_per_blast} \
-      --trim-mode "${params.trim_mode}" \
+      --trim-mode "${resolved_trim_mode}" \
+      --hsp-len-metric "${resolved_hsp_metric}" \
       --evalue "${params.evalue}" \
-      --dust "${params.dust}" \
-      --soft-masking "${params.soft_masking}" \
+      --dust "${resolved_dust}" \
+      --soft-masking "${resolved_soft_mask}" \
       ${word_size_flag} ${bootstrap_flag} \
       ${min_mean_cov_flag} ${min_hsp_total_bp_flag} \
       ${ani_flag} ${prefilter_ani_flag} ${prefilter_af_flag}
@@ -183,6 +207,29 @@ process CLUSTER_AND_TREE {
     """
 }
 
+process CALIBRATE_PAIRS {
+    tag "calibrate_dddh"
+    publishDir "${params.outdir}", mode: 'copy'
+
+    input:
+    path all_tsv
+
+    output:
+    path "all_pairs_calibrated.tsv"
+
+    script:
+    def model_rds_path = (params.calibrate_model != null && params.calibrate_model.toString().trim() != "")
+        ? params.calibrate_model.toString()
+        : "${params.r_scripts_dir}/models/ggdc3_calibrated_n56.rds"
+    """
+    Rscript "${params.r_scripts_dir}/calibrate_dddh.R" \
+      --mode predict \
+      --local-tsv "${all_tsv}" \
+      --model-rds "${model_rds_path}" \
+      --out-tsv all_pairs_calibrated.tsv
+    """
+}
+
 workflow {
     if (!params.pairs_manifest) {
         error "Provide --pairs_manifest <path_to_2col_pairs.tsv> (columns: fasta_a<TAB>fasta_b)"
@@ -191,6 +238,10 @@ workflow {
     chunks_channel   = SPLIT_PAIRS_TO_CHUNKS(manifest_channel, workflow.launchDir.toString()).flatten()
     batch_outputs    = RUN_BATCH_CHUNK(chunks_channel)
     aggregated_out   = AGGREGATE_AND_CACHE(batch_outputs.tsv.collect(), batch_outputs.manifest.collect())
+
+    if (params.calibrate.toString().toBoolean() || (params.calibrate_model != null && params.calibrate_model.toString().trim() != "")) {
+        CALIBRATE_PAIRS(aggregated_out.all_tsv)
+    }
 
     if (params.build_tree.toString().toBoolean()) {
         CLUSTER_AND_TREE(aggregated_out.all_tsv)

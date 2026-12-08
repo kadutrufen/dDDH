@@ -535,6 +535,7 @@ mock_benchmark <- input_pairs[, .(
   ggdc_dddh_f1 = ifelse(d0 <= 0, 100, ifelse(d0 >= 1, 0, round(100 * plogis(-1.7 - 1.1 * log(pmax(d0, 1e-6))), 2))),
   ggdc_ci_low_f1 = pmax(0, ifelse(d0 <= 0, 100, ifelse(d0 >= 1, 0, round(100 * plogis(-1.7 - 1.1 * log(pmax(d0, 1e-6))) - 2.5, 2)))),
   ggdc_ci_high_f1 = pmin(100, ifelse(d0 <= 0, 100, ifelse(d0 >= 1, 0, round(100 * plogis(-1.7 - 1.1 * log(pmax(d0, 1e-6))) + 2.5, 2)))),
+  ggdc_prob70_f1 = round(100 * plogis(3.5 - 20.0 * d0), 2),
   ggdc_d4 = d4,
   ggdc_dddh_f2 = ifelse(d4 <= 0, 100, ifelse(d4 >= 1, 0, round(100 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))), 2))),
   ggdc_ci_low_f2 = pmax(0, ifelse(d4 <= 0, 100, ifelse(d4 >= 1, 0, round(100 * plogis(-3.26 - 1.24 * log(pmax(d4, 1e-6))) - 2.5, 2)))),
@@ -544,6 +545,7 @@ mock_benchmark <- input_pairs[, .(
   ggdc_dddh_f3 = ifelse(d6 <= 0, 100, ifelse(d6 >= 1, 0, round(100 * plogis(-2.1 - 1.15 * log(pmax(d6, 1e-6))), 2))),
   ggdc_ci_low_f3 = pmax(0, ifelse(d6 <= 0, 100, ifelse(d6 >= 1, 0, round(100 * plogis(-2.1 - 1.15 * log(pmax(d6, 1e-6))) - 2.5, 2)))),
   ggdc_ci_high_f3 = pmin(100, ifelse(d6 <= 0, 100, ifelse(d6 >= 1, 0, round(100 * plogis(-2.1 - 1.15 * log(pmax(d6, 1e-6))) + 2.5, 2)))),
+  ggdc_prob70_f3 = round(100 * plogis(3.8 - 22.0 * d6), 2),
   ggdc_delta_gc = delta_gc
 )]
 fwrite(mock_benchmark, file.path(output_dir, "mock_ggdc_benchmark.tsv"), sep = "\t")
@@ -898,9 +900,9 @@ stopifnot(
 cat("      select_dense_star_hubs.R verified: 3 strata covered, excluded pair skipped\n")
 RSCRIPT
 
-echo "[10/10] Exercising unified dddh CLI wrapper (version + all-vs-all + --calibrate-model + --sync-sqlite + --build-tree)..."
+echo "[10/10] Exercising unified dddh CLI wrapper (version + legacy-w11 all-vs-all + default --preset ggdc3 --calibrate)..."
 "${DDDH_WRAPPER_BIN}" version > "${OUTPUT_DIR}/dddh_version.txt"
-for expected_tool in dddh-core blastn skani nucmer "R:" nextflow; do
+for expected_tool in dddh-core blastn skani nucmer "R:" nextflow "ggdc3-model:"; do
   if ! grep -qF "${expected_tool}" "${OUTPUT_DIR}/dddh_version.txt"; then
     echo "FAIL: 'dddh version' missing expected component '${expected_tool}'" >&2
     cat "${OUTPUT_DIR}/dddh_version.txt" >&2
@@ -909,6 +911,7 @@ for expected_tool in dddh-core blastn skani nucmer "R:" nextflow; do
 done
 
 "${DDDH_WRAPPER_BIN}" all-vs-all \
+  --preset legacy-w11 \
   --inputs "${SYNTHETIC_DIR}" \
   --include-self \
   --ani \
@@ -927,6 +930,22 @@ if find "${OUTPUT_DIR}" -maxdepth 1 -name '*.manifest.tmp.*' | grep -q .; then
   exit 1
 fi
 
+"${DDDH_WRAPPER_BIN}" pair \
+  --fasta-a "${SYNTHETIC_DIR}/synthetic_reference_genome.fna" \
+  --fasta-b "${SYNTHETIC_DIR}/synthetic_95pct_extra_repeats.fna" \
+  --no-cache \
+  --calibrate \
+  --manifest "${OUTPUT_DIR}/wrapper_ggdc3_pair.manifest.json" \
+  --out "${OUTPUT_DIR}/wrapper_ggdc3_pair.tsv"
+
+"${DDDH_WRAPPER_BIN}" pair \
+  --fasta-a "${SYNTHETIC_DIR}/synthetic_reference_genome.fna" \
+  --fasta-b "${SYNTHETIC_DIR}/synthetic_95pct_extra_repeats.fna" \
+  --word-size 28 \
+  --no-cache \
+  --manifest "${OUTPUT_DIR}/wrapper_ggdc3_override.manifest.json" \
+  --out "${OUTPUT_DIR}/wrapper_ggdc3_override.tsv"
+
 Rscript - "${OUTPUT_DIR}" <<'RSCRIPT'
 suppressPackageStartupMessages({
   library(data.table)
@@ -934,6 +953,7 @@ suppressPackageStartupMessages({
   library(RSQLite)
   library(arrow)
   library(ape)
+  library(jsonlite)
 })
 
 output_dir <- commandArgs(trailingOnly = TRUE)[1]
@@ -943,6 +963,9 @@ wrapper_matrix_file <- file.path(output_dir, "wrapper_ava_d4_matrix.tsv")
 wrapper_tree_file <- file.path(output_dir, "wrapper_ava_fastme_tree.nwk")
 wrapper_clusters <- fread(file.path(output_dir, "wrapper_ava_d4_clusters.tsv"))
 wrapper_parquet <- arrow::read_parquet(file.path(output_dir, "wrapper_cache.parquet"))
+ggdc3_pair_cal <- fread(file.path(output_dir, "wrapper_ggdc3_pair_calibrated.tsv"))
+default_manifest <- fromJSON(file.path(output_dir, "wrapper_ggdc3_pair.manifest.json"))
+override_manifest <- fromJSON(file.path(output_dir, "wrapper_ggdc3_override.manifest.json"))
 
 stopifnot(
   nrow(wrapper_tsv) == 10L,
@@ -952,8 +975,16 @@ stopifnot(
 )
 stopifnot(
   nrow(wrapper_calibrated) == 10L,
+  all(c(
+    "dddh_f1_ci_low", "dddh_f1_ci_high", "prob_dddh_ge_70_f1",
+    "dddh_f2_ci_low", "dddh_f2_ci_high", "prob_dddh_ge_70_f2",
+    "dddh_f3_ci_low", "dddh_f3_ci_high", "prob_dddh_ge_70_f3",
+    "borderline_70_flag"
+  ) %in% names(wrapper_calibrated)),
   all(is.finite(wrapper_calibrated$dddh_f2_pct)),
+  all(is.finite(wrapper_calibrated$prob_dddh_ge_70_f1)),
   all(is.finite(wrapper_calibrated$prob_dddh_ge_70_f2)),
+  all(is.finite(wrapper_calibrated$prob_dddh_ge_70_f3)),
   all(wrapper_calibrated$calibration_status == "EMPIRICAL_BENCHMARK_FIT")
 )
 self_rows <- wrapper_calibrated[query_label == ref_label | d4 <= 0]
@@ -964,6 +995,25 @@ stopifnot(
 )
 nonself_rows <- wrapper_calibrated[d4 > 0 & d4 < 1]
 stopifnot(all(nonself_rows$dddh_f2_pct > 0 & nonself_rows$dddh_f2_pct < 100))
+
+stopifnot(
+  default_manifest$parameters$word_size == 38L,
+  default_manifest$parameters$length_metric == "aln_len",
+  default_manifest$parameters$trim_mode == "btop_exact",
+  override_manifest$parameters$word_size == 28L,
+  override_manifest$parameters$length_metric == "aln_len",
+  nrow(ggdc3_pair_cal) == 1L,
+  ggdc3_pair_cal$calibration_status[1] == "GGDC3_VALIDATED_N56",
+  all(is.finite(c(
+    ggdc3_pair_cal$dddh_f1_pct[1], ggdc3_pair_cal$dddh_f1_ci_low[1], ggdc3_pair_cal$dddh_f1_ci_high[1], ggdc3_pair_cal$prob_dddh_ge_70_f1[1],
+    ggdc3_pair_cal$dddh_f2_pct[1], ggdc3_pair_cal$dddh_f2_ci_low[1], ggdc3_pair_cal$dddh_f2_ci_high[1], ggdc3_pair_cal$prob_dddh_ge_70_f2[1],
+    ggdc3_pair_cal$dddh_f3_pct[1], ggdc3_pair_cal$dddh_f3_ci_low[1], ggdc3_pair_cal$dddh_f3_ci_high[1], ggdc3_pair_cal$prob_dddh_ge_70_f3[1]
+  ))),
+  is.logical(ggdc3_pair_cal$borderline_70_flag[1]),
+  (ggdc3_pair_cal$dddh_f2_ci_high[1] - ggdc3_pair_cal$dddh_f2_ci_low[1]) >= 2.0,
+  (ggdc3_pair_cal$dddh_f2_ci_high[1] - ggdc3_pair_cal$dddh_f2_ci_low[1]) <= 10.0
+)
+
 stopifnot(file.exists(wrapper_matrix_file), file.exists(wrapper_tree_file))
 parsed_tree <- ape::read.tree(wrapper_tree_file)
 stopifnot(length(parsed_tree$tip.label) == 4L, nrow(wrapper_clusters) == 4L)
@@ -977,8 +1027,13 @@ sqlite_genomes <- dbGetQuery(sqlite_connection, "SELECT COUNT(*) AS row_count FR
 stopifnot(sqlite_pairs == 6L, sqlite_runs == 1L, sqlite_genomes == 3L)
 
 cat(sprintf(
-  "      Unified dddh CLI verified: 10 pairs calibrated | SQLite (pairs=%d, runs=%d, genomes=%d) | FastME (%d tips)\n",
-  sqlite_pairs, sqlite_runs, sqlite_genomes, length(parsed_tree$tip.label)
+  "      Unified dddh CLI verified: preset=ggdc3 (w=%d, %s) CI=%.2f%% [%.2f-%.2f%%] | SQLite (pairs=%d, runs=%d) | FastME (%d tips)\n",
+  default_manifest$parameters$word_size,
+  default_manifest$parameters$length_metric,
+  ggdc3_pair_cal$dddh_f2_pct[1],
+  ggdc3_pair_cal$dddh_f2_ci_low[1],
+  ggdc3_pair_cal$dddh_f2_ci_high[1],
+  sqlite_pairs, sqlite_runs, length(parsed_tree$tip.label)
 ))
 RSCRIPT
 

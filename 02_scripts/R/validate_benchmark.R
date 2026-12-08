@@ -210,6 +210,28 @@ if ("dddh_f2_pct" %in% names(joined_table) &&
       )
     }
   }
+  optional_b_specs <- list(
+    list(key = "f1_ci_low", local = "dddh_f1_ci_low", bench = "ggdc_ci_low_f1"),
+    list(key = "f1_ci_high", local = "dddh_f1_ci_high", bench = "ggdc_ci_high_f1"),
+    list(key = "f2_ci_low", local = "dddh_f2_ci_low", bench = "ggdc_ci_low_f2"),
+    list(key = "f2_ci_high", local = "dddh_f2_ci_high", bench = "ggdc_ci_high_f2"),
+    list(key = "f3_ci_low", local = "dddh_f3_ci_low", bench = "ggdc_ci_low_f3"),
+    list(key = "f3_ci_high", local = "dddh_f3_ci_high", bench = "ggdc_ci_high_f3"),
+    list(key = "prob70_f1", local = "prob_dddh_ge_70_f1", bench = "ggdc_prob70_f1"),
+    list(key = "prob70_f2", local = "prob_dddh_ge_70_f2", bench = "ggdc_prob70_f2"),
+    list(key = "prob70_f3", local = "prob_dddh_ge_70_f3", bench = "ggdc_prob70_f3")
+  )
+  for (spec_item in optional_b_specs) {
+    if (spec_item$local %in% names(joined_table) &&
+        spec_item$bench %in% names(joined_table) &&
+        sum(is.finite(joined_table[[spec_item$local]]) & is.finite(joined_table[[spec_item$bench]])) >= 2L) {
+      stage_b_summary[[spec_item$key]] <- compute_agreement_metrics(
+        joined_table[[spec_item$bench]],
+        joined_table[[spec_item$local]],
+        spec_item$key
+      )
+    }
+  }
 }
 
 # Stage C: Optional 2D (ANI, AF) skani prefilter recall sweep (0 FN for GGDC dDDH > 50%)
@@ -252,7 +274,16 @@ if (!is.null(merged_skani_table) && nrow(merged_skani_table) > 0L) {
 
   positive_gt50_mask <- is.finite(merged_skani_table$ggdc_dddh_f2) &
     merged_skani_table$ggdc_dddh_f2 > 50.0
+  low_cov_artifact_mask <- rep(FALSE, nrow(merged_skani_table))
+  if ("qc_flags" %in% names(merged_skani_table)) {
+    low_cov_artifact_mask <- low_cov_artifact_mask | grepl("LOW_COVERAGE_D4_UNRELIABLE", merged_skani_table$qc_flags, fixed = TRUE)
+  }
+  if ("mean_cov" %in% names(merged_skani_table)) {
+    low_cov_artifact_mask <- low_cov_artifact_mask | (is.finite(merged_skani_table$mean_cov) & merged_skani_table$mean_cov < 0.05)
+  }
+  reliable_gt50_mask <- positive_gt50_mask & !low_cov_artifact_mask
   positive_gt50_count <- sum(positive_gt50_mask)
+  reliable_gt50_count <- sum(reliable_gt50_mask)
   total_eval_count <- nrow(merged_skani_table)
 
   grid_entries <- list()
@@ -264,8 +295,14 @@ if (!is.null(merged_skani_table) && nrow(merged_skani_table) > 0L) {
         retained_mask <- retained_mask & is.finite(observed_min_af) & observed_min_af >= af_cutoff
       }
       false_negative_count <- sum(positive_gt50_mask & !retained_mask)
+      reliable_fn_count <- sum(reliable_gt50_mask & !retained_mask)
       recall_gt50 <- if (positive_gt50_count > 0L) {
         (positive_gt50_count - false_negative_count) / positive_gt50_count
+      } else {
+        NA_real_
+      }
+      recall_gt50_reliable <- if (reliable_gt50_count > 0L) {
+        (reliable_gt50_count - reliable_fn_count) / reliable_gt50_count
       } else {
         NA_real_
       }
@@ -276,18 +313,44 @@ if (!is.null(merged_skani_table) && nrow(merged_skani_table) > 0L) {
         n_ggdc_gt50 = positive_gt50_count,
         false_negatives_gt50 = false_negative_count,
         recall_gt50 = recall_gt50,
+        n_ggdc_gt50_reliable = reliable_gt50_count,
+        false_negatives_gt50_reliable = reliable_fn_count,
+        recall_gt50_reliable = recall_gt50_reliable,
         pct_pairs_skipped = 100.0 * mean(!retained_mask),
         fraction_filtered_out = mean(!retained_mask)
       )
     }
   }
   stage_c_summary$af_available <- has_af_columns
+  stage_c_summary$n_low_cov_artifacts_gt50 <- sum(positive_gt50_mask & low_cov_artifact_mask)
   stage_c_summary$grid_2d <- grid_entries
   stage_c_summary$cutoff_sweep <- Filter(function(grid_row) grid_row$skani_af_cutoff == 0, grid_entries)
 }
 
+dec007_gates <- list(
+  d4_pearson_r_ge_0_999 = !is.null(stage_a_summary$d4) && isTRUE(stage_a_summary$d4$pearson_r >= 0.999),
+  d4_mae_le_0_002 = !is.null(stage_a_summary$d4) && isTRUE(stage_a_summary$d4$mae <= 0.002),
+  f2_dddh_mae_le_1_0pct = isTRUE(stage_b_summary$available) &&
+    !is.null(stage_b_summary$f2_dddh) &&
+    isTRUE(stage_b_summary$f2_dddh$mae <= 1.0),
+  f2_loa_within_pm_2_5pct = isTRUE(stage_b_summary$available) &&
+    !is.null(stage_b_summary$f2_dddh) &&
+    is.finite(stage_b_summary$f2_dddh$bland_altman_loa_low) &&
+    is.finite(stage_b_summary$f2_dddh$bland_altman_loa_high) &&
+    abs(stage_b_summary$f2_dddh$bland_altman_loa_low) <= 2.5 &&
+    abs(stage_b_summary$f2_dddh$bland_altman_loa_high) <= 2.5,
+  species_70_nongrey_concordance_ge_98pct = isTRUE(stage_b_summary$available) &&
+    !is.null(stage_b_summary$species_70$non_grey_concordance) &&
+    isTRUE(stage_b_summary$species_70$non_grey_concordance >= 0.98),
+  subspecies_79_concordance_ge_98pct = isTRUE(stage_b_summary$available) &&
+    !is.null(stage_b_summary$subspecies_79) &&
+    isTRUE(stage_b_summary$subspecies_79$concordance >= 0.98)
+)
+dec007_gates$all_passed <- all(unlist(dec007_gates))
+
 validation_summary <- list(
   n_pairs_matched = nrow(joined_table),
+  dec007_gates = dec007_gates,
   stage_a_distance_agreement = stage_a_summary,
   stage_b_prediction_agreement = stage_b_summary,
   stage_c_skani_prefilter = stage_c_summary
@@ -418,6 +481,28 @@ if (stage_b_summary$available) {
       stage_b_summary$subspecies_79$cohens_kappa
     )
   )
+  if (!is.null(stage_b_summary$f2_ci_low) && !is.null(stage_b_summary$f2_ci_high)) {
+    report_lines <- c(
+      report_lines,
+      sprintf(
+        "- Formula 2 Model C.I. MAE: `ci_low` = **%.3f%%** (max **%.3f%%**), `ci_high` = **%.3f%%** (max **%.3f%%**)",
+        stage_b_summary$f2_ci_low$mae,
+        stage_b_summary$f2_ci_low$max_abs_err,
+        stage_b_summary$f2_ci_high$mae,
+        stage_b_summary$f2_ci_high$max_abs_err
+      )
+    )
+  }
+  if (!is.null(stage_b_summary$prob70_f2)) {
+    report_lines <- c(
+      report_lines,
+      sprintf(
+        "- `Prob(DDH >= 70%%)` Formula 2 MAE: **%.3f%%** (max **%.3f%%**)",
+        stage_b_summary$prob70_f2$mae,
+        stage_b_summary$prob70_f2$max_abs_err
+      )
+    )
+  }
 } else {
   report_lines <- c(
     report_lines,
@@ -431,22 +516,39 @@ if (stage_c_summary$available && length(stage_c_summary$grid_2d) > 0L) {
     "",
     "## Stage C — `skani` 2D `(ANI, AF)` Prefilter Recall Sweep (`GGDC dDDH > 50%`)",
     "",
-    "| ANI Cutoff | Min AF Cutoff | Total Pairs | Pairs dDDH > 50% | False Negatives | Recall (>50%) | Pairs Skipped (%) |",
-    "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    "| ANI Cutoff | Min AF Cutoff | Total Pairs | All Pairs dDDH > 50% | All FN | All Recall | Reliable Pairs (>50%) | Reliable FN | Reliable Recall | Pairs Skipped (%) |",
+    "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
   )
   for (grid_row in stage_c_summary$grid_2d) {
     report_lines <- c(report_lines, sprintf(
-      "| %.1f%% | %.1f%% | %d | %d | %d | %s | %.2f%% |",
+      "| %.1f%% | %.1f%% | %d | %d | %d | %s | %d | %d | %s | %.2f%% |",
       grid_row$skani_ani_cutoff,
       grid_row$skani_af_cutoff,
       grid_row$n_total,
       grid_row$n_ggdc_gt50,
       grid_row$false_negatives_gt50,
       if (is.finite(grid_row$recall_gt50)) sprintf("%.2f%%", 100.0 * grid_row$recall_gt50) else "NA",
+      grid_row$n_ggdc_gt50_reliable,
+      grid_row$false_negatives_gt50_reliable,
+      if (is.finite(grid_row$recall_gt50_reliable)) sprintf("%.2f%%", 100.0 * grid_row$recall_gt50_reliable) else "NA",
       grid_row$pct_pairs_skipped
     ))
   }
 }
+
+report_lines <- c(
+  report_lines,
+  "",
+  "## DEC-007 Acceptance Gates",
+  "",
+  sprintf("- `all_passed`: **%s**", ifelse(isTRUE(dec007_gates$all_passed), "TRUE", "FALSE")),
+  sprintf("- `d4_pearson_r >= 0.999`: **%s**", ifelse(isTRUE(dec007_gates$d4_pearson_r_ge_0_999), "PASS", "FAIL")),
+  sprintf("- `d4_mae <= 0.002`: **%s**", ifelse(isTRUE(dec007_gates$d4_mae_le_0_002), "PASS", "FAIL")),
+  sprintf("- `f2_dddh_mae <= 1.0%%`: **%s**", ifelse(isTRUE(dec007_gates$f2_dddh_mae_le_1_0pct), "PASS", "FAIL")),
+  sprintf("- `f2_loa within +/- 2.5%%`: **%s**", ifelse(isTRUE(dec007_gates$f2_loa_within_pm_2_5pct), "PASS", "FAIL")),
+  sprintf("- `species_70 non-grey [65-75%%] >= 98%%`: **%s**", ifelse(isTRUE(dec007_gates$species_70_nongrey_concordance_ge_98pct), "PASS", "FAIL")),
+  sprintf("- `subspecies_79 >= 98%%`: **%s**", ifelse(isTRUE(dec007_gates$subspecies_79_concordance_ge_98pct), "PASS", "FAIL"))
+)
 
 writeLines(report_lines, file.path(cli_options$`out-dir`, "validation_report.md"))
 cat(sprintf(

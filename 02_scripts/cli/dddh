@@ -78,8 +78,10 @@ USAGE:
   dddh parse-hsps --hsp-tsv-ab <tsv1> --hsp-tsv-ba <tsv2> --len-a <N> --len-b <M> [OPTIONS]
   dddh version
 
-HIGH-LEVEL WORKFLOW POST-PROCESSING FLAGS (handled after dddh-core finishes):
-  --calibrate-model <model.rds>   Run calibrate_dddh.R (--mode predict) -> <out_stem>_calibrated.tsv
+HIGH-LEVEL WORKFLOW PRESETS & POST-PROCESSING FLAGS (handled by wrapper):
+  --preset <ggdc3|legacy-w11>     Parameter preset [default: ggdc3 = --word-size 38 --hsp-len-metric aln_len --trim-mode btop_exact --dust no --soft-masking false]
+  --calibrate                     Run calibrate_dddh.R (--mode predict) using bundled GGDC 3.0 56-pair model -> <out_stem>_calibrated.tsv
+  --calibrate-model <model.rds>   Run calibrate_dddh.R (--mode predict) with custom .rds model -> <out_stem>_calibrated.tsv
   --sync-sqlite <db.sqlite>       Sync TSV + run manifest via cache_store.R into SQLite
   --parquet-out <file.parquet>    Export deduplicated cache table to Parquet (requires --sync-sqlite)
   --build-tree                    Run cluster_and_tree.R -> <out_stem>_{d4_matrix.tsv,fastme_tree.nwk,d4_clusters.tsv}
@@ -152,6 +154,11 @@ print_versions() {
     nextflow_version="$(nextflow -version 2>&1 | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^[[:space:]]+//; s/[[:space:]]+$//' || echo "unknown")"
   fi
 
+  local bundle_status="missing"
+  if [[ -f "${repository_root}/02_scripts/R/models/ggdc3_calibrated_n56.rds" ]]; then
+    bundle_status="${repository_root}/02_scripts/R/models/ggdc3_calibrated_n56.rds"
+  fi
+
   echo "dddh wrapper ${WRAPPER_VERSION} (repo: ${repository_root})"
   echo "dddh-core:    ${core_version}"
   echo "blastn:       ${blastn_version}"
@@ -160,6 +167,7 @@ print_versions() {
   echo "nucmer:       ${nucmer_version}"
   echo "R:            ${r_version}"
   echo "nextflow:     ${nextflow_version}"
+  echo "ggdc3-model:  ${bundle_status}"
 }
 
 if [[ $# -eq 0 ]]; then
@@ -196,12 +204,21 @@ REPO_ROOT="$(resolve_repo_root)"
 DDDH_CORE_BIN="$(resolve_dddh_core_binary "${REPO_ROOT}")"
 R_SCRIPTS_DIR="${REPO_ROOT}/02_scripts/R"
 
+PRESET_NAME="ggdc3"
+CALIBRATE_ENABLED=0
 CALIBRATE_MODEL_RDS=""
 SYNC_SQLITE_PATH=""
 PARQUET_OUT_PATH=""
 BUILD_TREE_ENABLED=0
 TREE_D4_CUTOFF="0.06"
 TREE_LOW_COV_ACTION="mask_to_one"
+
+ENGINE_EXPLICIT="blastn"
+HAS_WORD_SIZE=0
+HAS_HSP_METRIC=0
+HAS_TRIM_MODE=0
+HAS_DUST=0
+HAS_SOFT_MASKING=0
 
 OUTPUT_TSV_PATH=""
 USER_MANIFEST_JSON=""
@@ -225,8 +242,18 @@ while [[ $# -gt 0 ]]; do
       print_wrapper_help
       exit 0
       ;;
+    --preset)
+      require_flag_value "$1" "$#"
+      PRESET_NAME="$2"
+      shift 2
+      ;;
+    --calibrate)
+      CALIBRATE_ENABLED=1
+      shift
+      ;;
     --calibrate-model)
       require_flag_value "$1" "$#"
+      CALIBRATE_ENABLED=1
       CALIBRATE_MODEL_RDS="$2"
       shift 2
       ;;
@@ -252,6 +279,42 @@ while [[ $# -gt 0 ]]; do
     --low-cov-d4-action)
       require_flag_value "$1" "$#"
       TREE_LOW_COV_ACTION="$2"
+      shift 2
+      ;;
+    --engine)
+      require_flag_value "$1" "$#"
+      ENGINE_EXPLICIT="$2"
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --word-size)
+      require_flag_value "$1" "$#"
+      HAS_WORD_SIZE=1
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --hsp-len-metric)
+      require_flag_value "$1" "$#"
+      HAS_HSP_METRIC=1
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --trim-mode)
+      require_flag_value "$1" "$#"
+      HAS_TRIM_MODE=1
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --dust)
+      require_flag_value "$1" "$#"
+      HAS_DUST=1
+      CORE_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --soft-masking)
+      require_flag_value "$1" "$#"
+      HAS_SOFT_MASKING=1
+      CORE_ARGS+=("$1" "$2")
       shift 2
       ;;
     --out)
@@ -291,14 +354,50 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+case "${PRESET_NAME}" in
+  ggdc3)
+    if [[ "${HAS_HSP_METRIC}" -eq 0 ]]; then
+      CORE_ARGS+=(--hsp-len-metric aln_len)
+    fi
+    if [[ "${HAS_TRIM_MODE}" -eq 0 ]]; then
+      CORE_ARGS+=(--trim-mode btop_exact)
+    fi
+    if [[ "${ENGINE_EXPLICIT}" == "blastn" ]]; then
+      if [[ "${HAS_WORD_SIZE}" -eq 0 ]]; then
+        CORE_ARGS+=(--word-size 38)
+      fi
+      if [[ "${HAS_DUST}" -eq 0 ]]; then
+        CORE_ARGS+=(--dust no)
+      fi
+      if [[ "${HAS_SOFT_MASKING}" -eq 0 ]]; then
+        CORE_ARGS+=(--soft-masking false)
+      fi
+    fi
+    ;;
+  legacy-w11)
+    ;;
+  *)
+    echo "ERROR: Invalid --preset '${PRESET_NAME}'. Expected 'ggdc3' or 'legacy-w11'." >&2
+    exit 1
+    ;;
+esac
+
+if [[ "${CALIBRATE_ENABLED}" -eq 1 && -z "${CALIBRATE_MODEL_RDS}" ]]; then
+  CALIBRATE_MODEL_RDS="${R_SCRIPTS_DIR}/models/ggdc3_calibrated_n56.rds"
+  if [[ ! -f "${CALIBRATE_MODEL_RDS}" ]]; then
+    echo "ERROR: Bundled GGDC 3.0 model not found at ${CALIBRATE_MODEL_RDS}. Pass --calibrate-model <path>." >&2
+    exit 1
+  fi
+fi
+
 if [[ -n "${PARQUET_OUT_PATH}" && -z "${SYNC_SQLITE_PATH}" ]]; then
   echo "ERROR: --parquet-out requires --sync-sqlite <db.sqlite>." >&2
   exit 1
 fi
 
-if [[ -n "${CALIBRATE_MODEL_RDS}" || -n "${SYNC_SQLITE_PATH}" || "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
+if [[ "${CALIBRATE_ENABLED}" -eq 1 || -n "${CALIBRATE_MODEL_RDS}" || -n "${SYNC_SQLITE_PATH}" || "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
   if [[ -z "${OUTPUT_TSV_PATH}" ]]; then
-    echo "ERROR: --out <tsv> is required when using --calibrate-model, --sync-sqlite, or --build-tree." >&2
+    echo "ERROR: --out <tsv> is required when using --calibrate, --calibrate-model, --sync-sqlite, or --build-tree." >&2
     exit 1
   fi
 fi

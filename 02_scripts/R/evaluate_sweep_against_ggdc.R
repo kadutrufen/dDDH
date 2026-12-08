@@ -68,7 +68,8 @@ compute_distance_metrics <- function(observed_values, predicted_values) {
       pearson_r = NA_real_,
       mae = NA_real_,
       rmse = NA_real_,
-      bias = NA_real_
+      bias = NA_real_,
+      max_abs_err = NA_real_
     ))
   }
   obs_clean <- observed_values[valid_mask]
@@ -84,7 +85,8 @@ compute_distance_metrics <- function(observed_values, predicted_values) {
     pearson_r = pearson_val,
     mae = mean(abs(residuals)),
     rmse = sqrt(mean(residuals^2)),
-    bias = mean(residuals)
+    bias = mean(residuals),
+    max_abs_err = max(abs(residuals))
   )
 }
 
@@ -274,12 +276,12 @@ for (file_index in seq_along(profile_tsv_files)) {
   d0_stats <- if ("ggdc_d0" %in% names(ok_joined)) {
     compute_distance_metrics(ok_joined$ggdc_d0, ok_joined$d0)
   } else {
-    list(n = 0L, pearson_r = NA_real_, mae = NA_real_, rmse = NA_real_, bias = NA_real_)
+    list(n = 0L, pearson_r = NA_real_, mae = NA_real_, rmse = NA_real_, bias = NA_real_, max_abs_err = NA_real_)
   }
   d6_stats <- if ("ggdc_d6" %in% names(ok_joined)) {
     compute_distance_metrics(ok_joined$ggdc_d6, ok_joined$d6)
   } else {
-    list(n = 0L, pearson_r = NA_real_, mae = NA_real_, rmse = NA_real_, bias = NA_real_)
+    list(n = 0L, pearson_r = NA_real_, mae = NA_real_, rmse = NA_real_, bias = NA_real_, max_abs_err = NA_real_)
   }
 
   s2_subset <- if ("stratum" %in% names(ok_joined)) {
@@ -345,6 +347,7 @@ for (file_index in seq_along(profile_tsv_files)) {
     d4_mae = d4_stats$mae,
     d4_rmse = d4_stats$rmse,
     d4_bias = d4_stats$bias,
+    d4_max_abs_err = d4_stats$max_abs_err,
     s2_n = s2_d4_stats$n,
     s2_d4_pearson_r = s2_d4_stats$pearson_r,
     s2_d4_mae = s2_d4_stats$mae,
@@ -354,10 +357,12 @@ for (file_index in seq_along(profile_tsv_files)) {
     d0_mae = d0_stats$mae,
     d0_rmse = d0_stats$rmse,
     d0_bias = d0_stats$bias,
+    d0_max_abs_err = d0_stats$max_abs_err,
     d6_pearson_r = d6_stats$pearson_r,
     d6_mae = d6_stats$mae,
     d6_rmse = d6_stats$rmse,
     d6_bias = d6_stats$bias,
+    d6_max_abs_err = d6_stats$max_abs_err,
     cv_n = cv_stats$cv_n,
     cv_f2_dddh_mae = cv_stats$cv_f2_dddh_mae,
     cv_f2_dddh_rmse = cv_stats$cv_f2_dddh_rmse,
