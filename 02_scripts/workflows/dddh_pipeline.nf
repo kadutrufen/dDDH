@@ -109,7 +109,7 @@ process RUN_BATCH_CHUNK {
         : (preset_name == "ggdc3" ? "aln_len" : "mean_span")
     def resolved_trim_mode = (params.trim_mode != null && params.trim_mode.toString().trim() != "")
         ? params.trim_mode.toString()
-        : "btop_exact"
+        : (preset_name == "ggdc3" ? "btop_query_only" : "btop_exact")
     def resolved_dust = (params.dust != null && params.dust.toString().trim() != "")
         ? params.dust.toString()
         : "no"

@@ -2,7 +2,9 @@
 name = "dddh-core"
 version = "0.1.0"
 edition = "2021"
-description = "Zero-dependency local GBDP Formula 2 (d4)-based dDDH estimator"
+license = "MIT"
+description = "High-throughput local GBDP Formula 2 (d4) digital DNA-DNA hybridization (dDDH) estimator calibrated against GGDC 3.0"
+repository = "https://github.com/kadutrufen/dDDH"
 
 [[bin]]
 name = "dddh-core"

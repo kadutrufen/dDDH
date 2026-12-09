@@ -8,7 +8,6 @@ suppressPackageStartupMessages({
   library(DBI)
   library(RSQLite)
   library(jsonlite)
-  library(arrow)
 })
 
 option_list <- list(
@@ -425,6 +424,9 @@ tryCatch({
 })
 
 if (!is.null(cli_options$`parquet-out`)) {
+  if (!requireNamespace("arrow", quietly = TRUE)) {
+    stop("Package 'arrow' is required for --parquet-out; install r-arrow (or R package 'arrow') or omit --parquet-out.")
+  }
   dir.create(dirname(cli_options$`parquet-out`), recursive = TRUE, showWarnings = FALSE)
   cached_rows_table <- dbReadTable(sqlite_connection, "pair_distances")
   arrow::write_parquet(cached_rows_table, cli_options$`parquet-out`)

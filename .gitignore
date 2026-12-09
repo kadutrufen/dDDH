@@ -8,12 +8,8 @@
 .nextflow.log*
 work/
 
-# Large genome / benchmark FASTA sequence files
-01_data/bacterial_genomes/*.fa
-01_data/bacterial_genomes/*.fna
-01_data/bacterial_genomes/*.fasta
-01_data/bacterial_genomes/*.fas
-01_data/bacterial_genomes/*.gz
+# Large genome / benchmark FASTA & raw download files
+01_data/bacterial_genomes/*
 01_data/synthetic/*.fa
 01_data/synthetic/*.fna
 01_data/synthetic/*.fasta
@@ -34,6 +30,8 @@ work/
 !01_data/ggdc_benchmark/milestone2_n56_ggdc_filled.tsv
 !02_scripts/R/models/ggdc3_calibrated_n56.rds
 !02_scripts/R/models/ggdc3_calibrated_n56.json
+!02_scripts/core_rust/assets/
+!02_scripts/core_rust/assets/ggdc3_calibrated_n56.json
 
 # OS, editor, and R/Python scratch files
 *~

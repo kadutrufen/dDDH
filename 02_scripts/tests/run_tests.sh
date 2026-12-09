@@ -900,7 +900,14 @@ stopifnot(
 cat("      select_dense_star_hubs.R verified: 3 strata covered, excluded pair skipped\n")
 RSCRIPT
 
-echo "[10/10] Exercising unified dddh CLI wrapper (version + legacy-w11 all-vs-all + default --preset ggdc3 --calibrate)..."
+echo "[10/10] Exercising unified dddh CLI wrapper (version + legacy-w11 all-vs-all + default --preset ggdc3 --calibrate + zero-R PATH)..."
+MODEL_R_JSON="${REPO_ROOT}/02_scripts/R/models/ggdc3_calibrated_n56.json"
+MODEL_RUST_JSON="${REPO_ROOT}/02_scripts/core_rust/assets/ggdc3_calibrated_n56.json"
+if [[ "$(sha256sum "${MODEL_R_JSON}" | awk '{print $1}')" != "$(sha256sum "${MODEL_RUST_JSON}" | awk '{print $1}')" ]]; then
+  echo "FAIL: Embedded Rust asset JSON drifted from 02_scripts/R/models/ggdc3_calibrated_n56.json" >&2
+  exit 1
+fi
+
 "${DDDH_WRAPPER_BIN}" version > "${OUTPUT_DIR}/dddh_version.txt"
 for expected_tool in dddh-core blastn skani nucmer "R:" nextflow "ggdc3-model:"; do
   if ! grep -qF "${expected_tool}" "${OUTPUT_DIR}/dddh_version.txt"; then
@@ -938,6 +945,12 @@ fi
   --manifest "${OUTPUT_DIR}/wrapper_ggdc3_pair.manifest.json" \
   --out "${OUTPUT_DIR}/wrapper_ggdc3_pair.tsv"
 
+Rscript "${REPO_ROOT}/02_scripts/R/calibrate_dddh.R" \
+  --mode predict \
+  --local-tsv "${OUTPUT_DIR}/wrapper_ggdc3_pair.tsv" \
+  --model-rds "${REPO_ROOT}/02_scripts/R/models/ggdc3_calibrated_n56.rds" \
+  --out-tsv "${OUTPUT_DIR}/wrapper_ggdc3_pair_r_parity.tsv"
+
 "${DDDH_WRAPPER_BIN}" pair \
   --fasta-a "${SYNTHETIC_DIR}/synthetic_reference_genome.fna" \
   --fasta-b "${SYNTHETIC_DIR}/synthetic_95pct_extra_repeats.fna" \
@@ -945,6 +958,40 @@ fi
   --no-cache \
   --manifest "${OUTPUT_DIR}/wrapper_ggdc3_override.manifest.json" \
   --out "${OUTPUT_DIR}/wrapper_ggdc3_override.tsv"
+
+# Zero-R execution test (Bioconda runtime minimal PATH: dddh + dddh-core + blastn + makeblastdb + skani + core POSIX utils, zero Rscript)
+ZERO_R_BIN_DIR="${OUTPUT_DIR}/zero_r_bin"
+rm -rf "${ZERO_R_BIN_DIR}"
+mkdir -p "${ZERO_R_BIN_DIR}"
+cp "${DDDH_WRAPPER_BIN}" "${ZERO_R_BIN_DIR}/dddh"
+chmod 0755 "${ZERO_R_BIN_DIR}/dddh"
+ln -sf "${DDDH_BIN}" "${ZERO_R_BIN_DIR}/dddh-core"
+ln -sf "$(command -v blastn)" "${ZERO_R_BIN_DIR}/blastn"
+ln -sf "$(command -v makeblastdb)" "${ZERO_R_BIN_DIR}/makeblastdb"
+ln -sf "$(command -v skani)" "${ZERO_R_BIN_DIR}/skani"
+for posix_tool in bash sh env dirname basename readlink head grep tr sed awk rm cat mkdir cp uname; do
+  resolved_posix="$(command -v "${posix_tool}" || true)"
+  if [[ -n "${resolved_posix}" ]]; then
+    ln -sf "${resolved_posix}" "${ZERO_R_BIN_DIR}/${posix_tool}"
+  fi
+done
+
+"${ZERO_R_BIN_DIR}/env" PATH="${ZERO_R_BIN_DIR}" DDDH_SHARE_DIR="/nonexistent_share_dir" "${ZERO_R_BIN_DIR}/bash" -c '
+  set -euo pipefail
+  if command -v Rscript >/dev/null 2>&1; then
+    echo "FAIL: Rscript leaked into restricted zero-R PATH" >&2
+    exit 1
+  fi
+  dddh version > "'"${OUTPUT_DIR}"'/zero_r_version.txt"
+  grep -qF "not installed (optional)" "'"${OUTPUT_DIR}"'/zero_r_version.txt"
+  grep -qF "standalone zero-R mode" "'"${OUTPUT_DIR}"'/zero_r_version.txt"
+  dddh pair \
+    --fasta-a "'"${SYNTHETIC_DIR}"'/synthetic_reference_genome.fna" \
+    --fasta-b "'"${SYNTHETIC_DIR}"'/synthetic_95pct_extra_repeats.fna" \
+    --calibrate \
+    --no-cache \
+    --out "'"${OUTPUT_DIR}"'/zero_r_pair.tsv"
+'
 
 Rscript - "${OUTPUT_DIR}" <<'RSCRIPT'
 suppressPackageStartupMessages({
@@ -963,7 +1010,9 @@ wrapper_matrix_file <- file.path(output_dir, "wrapper_ava_d4_matrix.tsv")
 wrapper_tree_file <- file.path(output_dir, "wrapper_ava_fastme_tree.nwk")
 wrapper_clusters <- fread(file.path(output_dir, "wrapper_ava_d4_clusters.tsv"))
 wrapper_parquet <- arrow::read_parquet(file.path(output_dir, "wrapper_cache.parquet"))
-ggdc3_pair_cal <- fread(file.path(output_dir, "wrapper_ggdc3_pair_calibrated.tsv"))
+ggdc3_pair_cal <- fread(file.path(output_dir, "wrapper_ggdc3_pair.tsv"))
+ggdc3_pair_r_cal <- fread(file.path(output_dir, "wrapper_ggdc3_pair_r_parity.tsv"))
+zero_r_pair_cal <- fread(file.path(output_dir, "zero_r_pair.tsv"))
 default_manifest <- fromJSON(file.path(output_dir, "wrapper_ggdc3_pair.manifest.json"))
 override_manifest <- fromJSON(file.path(output_dir, "wrapper_ggdc3_override.manifest.json"))
 
@@ -996,12 +1045,24 @@ stopifnot(
 nonself_rows <- wrapper_calibrated[d4 > 0 & d4 < 1]
 stopifnot(all(nonself_rows$dddh_f2_pct > 0 & nonself_rows$dddh_f2_pct < 100))
 
+parity_numeric_cols <- c(
+  "dddh_f1_pct", "dddh_f1_ci_low", "dddh_f1_ci_high", "prob_dddh_ge_70_f1",
+  "dddh_f2_pct", "dddh_f2_ci_low", "dddh_f2_ci_high", "prob_dddh_ge_70_f2",
+  "dddh_f3_pct", "dddh_f3_ci_low", "dddh_f3_ci_high", "prob_dddh_ge_70_f3"
+)
+for (parity_col in parity_numeric_cols) {
+  stopifnot(abs(ggdc3_pair_cal[[parity_col]][1] - ggdc3_pair_r_cal[[parity_col]][1]) < 0.001)
+  stopifnot(abs(zero_r_pair_cal[[parity_col]][1] - ggdc3_pair_cal[[parity_col]][1]) == 0.0)
+}
+
 stopifnot(
   default_manifest$parameters$word_size == 38L,
-  default_manifest$parameters$length_metric == "aln_len",
-  default_manifest$parameters$trim_mode == "btop_exact",
+  default_manifest$parameters$hsp_len_metric == "aln_len",
+  default_manifest$parameters$trim_mode == "btop_query_only",
+  isTRUE(default_manifest$parameters$calibrated),
+  default_manifest$parameters$calibration_status == "GGDC3_VALIDATED_N56",
   override_manifest$parameters$word_size == 28L,
-  override_manifest$parameters$length_metric == "aln_len",
+  override_manifest$parameters$hsp_len_metric == "aln_len",
   nrow(ggdc3_pair_cal) == 1L,
   ggdc3_pair_cal$calibration_status[1] == "GGDC3_VALIDATED_N56",
   all(is.finite(c(
@@ -1027,9 +1088,10 @@ sqlite_genomes <- dbGetQuery(sqlite_connection, "SELECT COUNT(*) AS row_count FR
 stopifnot(sqlite_pairs == 6L, sqlite_runs == 1L, sqlite_genomes == 3L)
 
 cat(sprintf(
-  "      Unified dddh CLI verified: preset=ggdc3 (w=%d, %s) CI=%.2f%% [%.2f-%.2f%%] | SQLite (pairs=%d, runs=%d) | FastME (%d tips)\n",
+  "      Unified dddh CLI verified: preset=ggdc3 (w=%d, %s, %s, native zero-R) CI=%.2f%% [%.2f-%.2f%%] | SQLite (pairs=%d, runs=%d) | FastME (%d tips)\n",
   default_manifest$parameters$word_size,
-  default_manifest$parameters$length_metric,
+  default_manifest$parameters$hsp_len_metric,
+  default_manifest$parameters$trim_mode,
   ggdc3_pair_cal$dddh_f2_pct[1],
   ggdc3_pair_cal$dddh_f2_ci_low[1],
   ggdc3_pair_cal$dddh_f2_ci_high[1],

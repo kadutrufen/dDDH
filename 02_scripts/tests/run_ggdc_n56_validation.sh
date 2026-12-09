@@ -96,11 +96,11 @@ run_validation_profile "w46_btop_exact_aln_len_dust_no" \
 run_validation_profile "engine_nucmer" \
   --engine nucmer --trim-mode interval_proportional --hsp-len-metric mean_span
 
-echo "[n56_val] Refreshing ${GGDC_FILLED_TSV} with w38_btop_exact_aln_len_dust_no metrics..."
+echo "[n56_val] Refreshing ${GGDC_FILLED_TSV} with w38_btop_query_only_aln_len_dust_no metrics..."
 Rscript "${REPO_ROOT}/02_scripts/R/ingest_ggdc_results.R" \
   --ggdc-csv-dir "${GGDC_CSV_DIR}" \
   --manifest-in "${MANIFEST_TSV}" \
-  --local-tsv "${PROFILES_DIR}/w38_btop_exact_aln_len_dust_no.tsv" \
+  --local-tsv "${PROFILES_DIR}/w38_btop_query_only_aln_len_dust_no.tsv" \
   --out-tsv "${GGDC_FILLED_TSV}" \
   --report-json "${OUT_DIR}/n56_ingest_report.json" \
   --require-complete
@@ -112,33 +112,33 @@ Rscript "${REPO_ROOT}/02_scripts/R/evaluate_sweep_against_ggdc.R" \
   --out-dir "${EVAL_DIR}" \
   --cv-mode loo \
   --transform log \
-  --baseline-profile "w38_btop_exact_aln_len_dust_no"
+  --baseline-profile "w38_btop_query_only_aln_len_dust_no"
 
 echo "[n56_val] Fitting local validation model + generating Stage A/B/C reports..."
 Rscript "${REPO_ROOT}/02_scripts/R/calibrate_dddh.R" \
   --mode fit \
   --transform log \
   --calibration-label "GGDC3_VALIDATED_N56" \
-  --local-tsv "${PROFILES_DIR}/w38_btop_exact_aln_len_dust_no.tsv" \
+  --local-tsv "${PROFILES_DIR}/w38_btop_query_only_aln_len_dust_no.tsv" \
   --benchmark-tsv "${GGDC_FILLED_TSV}" \
-  --manifest-json "${PROFILES_DIR}/w38_btop_exact_aln_len_dust_no.manifest.json" \
+  --manifest-json "${PROFILES_DIR}/w38_btop_query_only_aln_len_dust_no.manifest.json" \
   --model-rds "${OUT_DIR}/ggdc3_calibrated_n56_local.rds" \
   --out-json "${OUT_DIR}/ggdc3_calibrated_n56_local.json" \
-  --emit-loocv-tsv "${OUT_DIR}/w38_btop_exact_aln_len_dust_no_loocv_calibrated.tsv" \
+  --emit-loocv-tsv "${OUT_DIR}/w38_btop_query_only_aln_len_dust_no_loocv_calibrated.tsv" \
   --boot-reps 200
 
 Rscript "${REPO_ROOT}/02_scripts/R/calibrate_dddh.R" \
   --mode predict \
-  --local-tsv "${PROFILES_DIR}/w38_btop_exact_aln_len_dust_no.tsv" \
+  --local-tsv "${PROFILES_DIR}/w38_btop_query_only_aln_len_dust_no.tsv" \
   --model-rds "${OUT_DIR}/ggdc3_calibrated_n56_local.rds" \
-  --out-tsv "${OUT_DIR}/w38_btop_exact_aln_len_dust_no_calibrated.tsv"
+  --out-tsv "${OUT_DIR}/w38_btop_query_only_aln_len_dust_no_calibrated.tsv"
 
 Rscript "${REPO_ROOT}/02_scripts/R/validate_benchmark.R" \
-  --local-tsv "${OUT_DIR}/w38_btop_exact_aln_len_dust_no_calibrated.tsv" \
+  --local-tsv "${OUT_DIR}/w38_btop_query_only_aln_len_dust_no_calibrated.tsv" \
   --benchmark-tsv "${GGDC_FILLED_TSV}" \
-  --out-dir "${OUT_DIR}/validation_report_insample"
+  --out-dir "${OUT_DIR}/validation_report_btop_query_only_insample"
 
 Rscript "${REPO_ROOT}/02_scripts/R/validate_benchmark.R" \
-  --local-tsv "${OUT_DIR}/w38_btop_exact_aln_len_dust_no_loocv_calibrated.tsv" \
+  --local-tsv "${OUT_DIR}/w38_btop_query_only_aln_len_dust_no_loocv_calibrated.tsv" \
   --benchmark-tsv "${GGDC_FILLED_TSV}" \
-  --out-dir "${OUT_DIR}/validation_report_loocv"
+  --out-dir "${OUT_DIR}/validation_report_btop_query_only_loocv"

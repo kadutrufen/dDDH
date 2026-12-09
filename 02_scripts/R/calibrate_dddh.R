@@ -778,7 +778,14 @@ if (cli_options$mode == "stub-check") {
 
   if (!is.null(cli_options$`out-json`)) {
     dir.create(dirname(cli_options$`out-json`), recursive = TRUE, showWarnings = FALSE)
-    write_json(summary_payload, cli_options$`out-json`, auto_unbox = TRUE, null = "null", pretty = TRUE)
+    write_json(
+      summary_payload,
+      cli_options$`out-json`,
+      auto_unbox = TRUE,
+      null = "null",
+      digits = NA,
+      pretty = TRUE
+    )
   }
   cat(sprintf(
     "[calibrate_dddh.R fit] Fitted %s-transform GLMs on %d pairs (f2 MAE=%.4f%%, LOO-CV MAE=%.4f%%). Saved %s\n",

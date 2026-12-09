@@ -18,9 +18,9 @@ Use this register during PI / peer review to ratify engineering defaults and ben
 - **Rationale:** `rustc`/`cargo` (`1.97.1`) compiles a zero-dependency Rust binary offline in <1s, guarantees thread safety, and streams `blastn` stdout directly into greedy-with-trimming without temporary disk bloat. Inside the unified `dddh` Conda/Mamba environment (`05_admin/environment.yml`), `R 4.5.3` ships all required statistical and phylogenetics packages (`ape`, `arrow`, `DBI`, `RSQLite`, `data.table`, `ggplot2`, `optparse`, `jsonlite`, `testthat`).
 
 ## DEC-003: Fidelity vs. Speed Engine Tiers
-- **Status:** Ratified — Validated on `n = 56` Real GGDC 3.0 Panel (`--preset ggdc3`)
+- **Status:** Ratified — Validated on `n = 56` Real GGDC 3.0 Panel (`--preset ggdc3`, `btop_query_only`)
 - **Decision:** Expose `--preset ggdc3` (default in `dddh` CLI & `dddh_pipeline.nf`) alongside `--preset legacy-w11` and `--engine nucmer`:
-  - **`--preset ggdc3` (Production Default):** Whole-genome reciprocal `blastn` (`-task blastn --word-size 38 --hsp-len-metric aln_len --trim-mode btop_exact --dust no --soft-masking false`), coupled optionally with `skani` 2D `(ANI, AF)` prefiltering (`--prefilter-ani`, `--prefilter-af`).
+  - **`--preset ggdc3` (Production Default):** Whole-genome reciprocal `blastn` (`-task blastn --word-size 38 --hsp-len-metric aln_len --trim-mode btop_query_only --dust no --soft-masking false`), coupled optionally with `skani` 2D `(ANI, AF)` prefiltering (`--prefilter-ani`, `--prefilter-af`). `--trim-mode btop_exact` remains explicitly selectable for strict dual-interval boundedness.
   - **`--preset legacy-w11` (Reference / Diagnostic):** Whole-genome reciprocal `blastn` (`word_size=11`, `--hsp-len-metric mean_span`, `--trim-mode btop_exact`).
   - **`--engine nucmer` (Experimental Modular Engine):** `nucmer --maxmatch` (`MUMmer4` `.delta` exact match/indel parser with `interval_proportional` trimming).
 - **Empirical Evidence (48-Pair Internal Parity vs. `word_size=11`, 59 Genomes):**
@@ -33,29 +33,29 @@ Use this register during PI / peer review to ratify engineering defaults and ben
 
 | Profile (`dddh-core batch --jobs 18 --bootstrap 100`) | $d_4$ Pearson $r$ | $d_4$ MAE | $d_4$ max $|\Delta|$ | $d_0$ MAE | $d_6$ MAE | LOO-CV F2 dDDH MAE | Wall Time (ms) | Pareto ($d_4$) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| `w38_btop_query_only_aln_len_dust_no` | `0.999992` | `0.000355` | `0.001137` | `0.003693` | `0.003112` | `0.0596%` | `57,349` | `TRUE` |
+| **`w38_btop_query_only_aln_len_dust_no` (`--preset ggdc3`)** | **`0.999992`** | **`0.000355`** | **`0.001137`** | **`0.003693`** | **`0.003112`** | **`0.0596%`** | **`57,349`** | **`TRUE`** |
 | `w38_btop_exact_aln_len_dust_soft` | `0.999971` | `0.000496` | `0.001679` | `0.004753` | `0.004348` | `0.2417%` | `49,830` | `TRUE` |
-| **`w38_btop_exact_aln_len_dust_no` (`--preset ggdc3`)** | **`0.999970`** | **`0.000499`** | **`0.001628`** | **`0.004535`** | **`0.004153`** | **`0.2377%`** | **`47,791`** | **`TRUE`** |
+| `w38_btop_exact_aln_len_dust_no` | `0.999970` | `0.000499` | `0.001628` | `0.004535` | `0.004153` | `0.2377%` | `47,791` | `TRUE` |
 | `w46_btop_exact_aln_len_dust_no` | `0.996847` | `0.002166` | `0.032496` | `0.022973` | `0.019352` | `0.9941%` | `45,629` | `TRUE` |
 | `w28_btop_exact_aln_len_dust_no` | `0.987552` | `0.003441` | `0.067805` | `0.018105` | `0.014527` | `0.9538%` | `97,412` | `FALSE` |
 | `w38_btop_query_only_mean_dust_soft` | `0.999134` | `0.003970` | `0.010045` | `0.000149` | `0.002783` | `0.6135%` | `56,891` | `FALSE` |
 | `w38_btop_exact_mean_dust_no` | `0.998989` | `0.004375` | `0.009949` | `0.007359` | `0.004153` | `0.7465%` | `55,772` | `FALSE` |
 | `engine_nucmer` (`interval_proportional`) | `0.990112` | `0.012376` | `0.046101` | `0.028267` | `0.018086` | `2.0633%` | `211,985` | `FALSE` |
 
-  - **Key Finding:** All three `word_size=38` + `aln_len` profiles dominate the Pareto frontier and pass every `DEC-007` threshold (`w38_btop_query_only_aln_len_dust_no` reveals GGDC 3.0 uses single-sided query trimming in reciprocal passes, hitting `d4` MAE `0.000355` and `0.0596%` F2 MAE). `--preset ggdc3` adopts `w38_btop_exact_aln_len_dust_no` because it is the fastest `w38` Pareto point (`47,791 ms`), guarantees strict dual query+subject overlap boundedness (`cov <= 1.0`), and achieves 4x headroom below all `DEC-007` ceilings (`d4` MAE `0.000499`, LOO-CV F2 `MAE = 0.2377%`).
+  - **Key Finding & Bioconda Decision:** All three `word_size=38` + `aln_len` profiles dominate the Pareto frontier and pass every `DEC-007` threshold. Switching `--preset ggdc3` to `w38_btop_query_only_aln_len_dust_no` improves Formula 2 accuracy **4x** (cutting LOO-CV dDDH% MAE from `0.2377%` to `0.0596%`, `d4` MAE `0.000355`, max error `0.001137`) because GGDC 3.0 applies query-only greedy trimming within each directional pass, while keeping `--trim-mode btop_exact` explicitly selectable for dual-interval boundedness. Additionally, embedding `ggdc3_calibrated_n56.json` natively in pure-`std` Rust (`dddh-core --calibrate`) eliminates all R runtime dependencies from core execution and the Bioconda `dddh` package (`run`: `blast >=2.12`, `skani >=0.3` only; matches R `calibrate_dddh.R` across all 56 pairs within `0.000100%`).
 
 ## DEC-004: Statistical Calibration & 95% Confidence Interval Scope
-- **Status:** Validated — Bundled `GGDC3_VALIDATED_N56` Model Shipped (`02_scripts/R/models/ggdc3_calibrated_n56.{rds,json}`)
+- **Status:** Validated — Bundled `GGDC3_VALIDATED_N56` Model Embedded in Rust Core & Exported to [`02_scripts/R/models/ggdc3_calibrated_n56.{rds,json}`]
 - **Architecture:**
-  1. **Point Estimates (`--transform log`):** Quasi-binomial GLMs `logit(dDDH/100) = beta_0 + beta_1 * log(pmax(d, 1e-6))` trained over interior distances $d \in (0, 1)$, paired with exact physical boundaries ($d \le 0 \implies 100\%$, $d \ge 1 \implies 0\%$). Across `n = 56`, `log(d)` reduces LOO-CV MAE by **10x–32x** over linear `logit ~ d` (F1: `0.4073%` vs `4.0444%`; F2: `0.2377%` vs `7.7589%`; F3: `0.3299%` vs `4.2374%`).
-  2. **GGDC-Matched Model C.I. Envelope:** Standard regression `se.fit` reflects only curve-fitting uncertainty (~±0.05%), underestimating GGDC 3.0's wet-lab Model C.I. (`0.5%–5.8%`). `calibrate_dddh.R` fits an empirical quadratic logit-variance envelope per formula ($\sigma_\eta(d) = \sqrt{\max(v_0 + v_1 \log d + v_2 (\log d)^2, 10^{-8})}$ on $\text{half\_width}_\text{obs}^2$ in logit space) and emits `dddh_f{1,2,3}_ci_low/high`, reproducing GGDC 3.0's `Model C.I.` within `< 0.4%` MAE (`f2` in-sample `ci_low` MAE `0.3576%` / `ci_high` `0.1308%`; LOO-CV `0.3724%` / `0.1364%`; `f1` `0.4016%`/`0.4101%`; `f3` `0.3295%`/`0.3275%`).
-  3. **`Prob(DDH >= 70%)` & Borderline Flag:** Separate linear-distance quasi-binomial GLMs `logit(P/100) ~ d` predict `prob_dddh_ge_70_f{1,2,3}` (LOO-CV MAE `0.1541%` on F2, `0.8485%` F1, `0.6237%` F3), alongside `borderline_70_flag = (dddh_f2_ci_low < 70.0) & (dddh_f2_ci_high >= 70.0)`.
-- **Bundled `GGDC3_VALIDATED_N56` Model Parameters (`w38_btop_exact_aln_len_dust_no`, `n = 56`, spanning `d4 = [0.0011, 0.1708]`, F2 dDDH `25.4%–99.4%`):**
-  - **Formula 1 (`d0 -> ggdc_dddh_f1`):** `beta_0 = -2.0103`, `beta_1 = -1.7223`, envelope `(v0=0.0736, v1=0.1007, v2=0.0461)`, LOO-CV MAE `0.4073%` (RMSE `0.5513%`, 95% LoA `[-1.0926%, +1.0879%]`).
-  - **Formula 2 (`d4 -> ggdc_dddh_f2`):** `beta_0 = -3.1761`, `beta_1 = -1.2011`, envelope `(v0=0.0542, v1=0.0389, v2=0.0088)`, LOO-CV MAE `0.2377%` (RMSE `0.3100%`, 95% LoA `[-0.6114%, +0.6148%]`, in-sample MAE `0.2283%`).
-  - **Formula 3 (`d6 -> ggdc_dddh_f3`):** `beta_0 = -1.9588`, `beta_1 = -1.9256`, envelope `(v0=0.0504, v1=0.0758, v2=0.0403)`, LOO-CV MAE `0.3299%` (RMSE `0.4385%`, 95% LoA `[-0.8692%, +0.8651%]`).
-  - **`Prob(DDH >= 70%)` F2 (`d4` linear):** `beta_0 = 4.0018`, `beta_1 = -76.2176`, in-sample MAE `0.1459%`, LOO-CV MAE `0.1541%`.
-- **Pure-Rust HSP Bootstrapping (`--bootstrap 100`):** Deterministic `SplitMix64` resampling seeded by 256-bit `pair_id` added only **6 ms** summed CPU time across 48 real pairs (`48/48` point estimates inside empirical 95% CIs).
+  1. **Point Estimates (`--transform log`):** Quasi-binomial GLMs `logit(dDDH/100) = beta_0 + beta_1 * log(pmax(d, 1e-6))` trained over interior distances $d \in (0, 1)$, paired with exact physical boundaries ($d \le 0 \implies 100\%$, $d \ge 1 \implies 0\%$). Across `n = 56`, `log(d)` reduces LOO-CV MAE by **22x–130x** over linear `logit ~ d` (F1: `0.1792%` vs `4.0745%`; F2: `0.0596%` vs `7.7350%`; F3: `0.1608%` vs `4.2600%`).
+  2. **GGDC-Matched Model C.I. Envelope:** Standard regression `se.fit` reflects only curve-fitting uncertainty (~±0.05%), underestimating GGDC 3.0's wet-lab Model C.I. (`0.5%–5.8%`). `calibrate_dddh.R` fits an empirical quadratic logit-variance envelope per formula ($\sigma_\eta(d) = \sqrt{\max(v_0 + v_1 \log d + v_2 (\log d)^2, 10^{-8})}$ on $\text{half\_width}_\text{obs}^2$ in logit space) and emits `dddh_f{1,2,3}_ci_low/high`, reproducing GGDC 3.0's `Model C.I.` within `< 0.2%` MAE (`f2` in-sample `ci_low` MAE `0.1307%` / `ci_high` `0.1465%`; LOO-CV `0.1364%` / `0.1525%`; `f1` `0.1834%`/`0.1828%`; `f3` `0.1562%`/`0.1573%`).
+  3. **`Prob(DDH >= 70%)` & Borderline Flag:** Separate linear-distance quasi-binomial GLMs `logit(P/100) ~ d` predict `prob_dddh_ge_70_f{1,2,3}` (LOO-CV MAE `0.0806%` on F2, `0.3515%` F1, `0.2457%` F3), alongside `borderline_70_flag = (dddh_f2_ci_low < 70.0) & (dddh_f2_ci_high >= 70.0)`.
+- **Bundled `GGDC3_VALIDATED_N56` Model Parameters (`w38_btop_query_only_aln_len_dust_no`, `n = 56`, spanning `d4 = [0.0011, 0.1708]`, F2 dDDH `25.4%–99.4%`):**
+  - **Formula 1 (`d0 -> ggdc_dddh_f1`):** `beta_0 = -1.9750`, `beta_1 = -1.6511`, envelope `(v0=0.0709, v1=0.0930, v2=0.0416)`, LOO-CV MAE `0.1792%` (RMSE `0.2153%`, 95% LoA `[-0.4264%, +0.4250%]`).
+  - **Formula 2 (`d4 -> ggdc_dddh_f2`):** `beta_0 = -3.2609`, `beta_1 = -1.2397`, envelope `(v0=0.0582, v1=0.0423, v2=0.0095)`, LOO-CV MAE `0.0596%` (RMSE `0.0838%`, 95% LoA `[-0.1656%, +0.1658%]`, in-sample MAE `0.0575%`).
+  - **Formula 3 (`d6 -> ggdc_dddh_f3`):** `beta_0 = -1.9277`, `beta_1 = -1.8547`, envelope `(v0=0.0481, v1=0.0695, v2=0.0364)`, LOO-CV MAE `0.1608%` (RMSE `0.1898%`, 95% LoA `[-0.3758%, +0.3749%]`).
+  - **`Prob(DDH >= 70%)` F2 (`d4` linear):** `beta_0 = 4.0623`, `beta_1 = -76.4168`, in-sample MAE `0.0762%`, LOO-CV MAE `0.0806%`.
+  - **Native Rust Zero-R Parity (`src/calibration.rs`):** Embedded via `include_str!("../assets/ggdc3_calibrated_n56.json")` (full IEEE-754 double export `digits = NA`); verified across all 56 pairs at **`0.000100%` max diff** and `0` flag mismatches vs `calibrate_dddh.R`.
 
 ## DEC-005: Operational Definition of "50 Concurrent Batches"
 - **Status:** Verified Locally (`02_scripts/tests/stress_test_50_batches.sh`) (`TODO_CONFIRM_WITH_PI`)
@@ -73,10 +73,11 @@ Use this register during PI / peer review to ratify engineering defaults and ben
 
 ## DEC-007: Validation Sign-Off Thresholds & `n = 56` Scorecard
 - **Status:** Passed — Milestone 2 Validated (`GGDC3_VALIDATED_N56`, `all_passed = TRUE`)
-- **Measured `w38_btop_exact_aln_len_dust_no` (`--preset ggdc3`) vs. GGDC 3.0 (`n = 56` Real Pairs, `25.4%–99.4%` F2 dDDH):**
-  - Distance $d_4$ agreement: Pearson $r = 0.999970$ (gate $\ge 0.999$), $\text{MAE} = 0.000499$ (gate $\le 0.002$), $\text{RMSE} = 0.000637$, $\max|\Delta d_4| = 0.001628$ — **PASS**.
-  - Prediction dDDH% (Formula 2): LOO-CV $\text{MAE} = 0.2377\%$ / in-sample `0.2283%` (gate $\le 1.0\%$), LOO-CV 95% Bland-Altman LoA `[-0.6114%, +0.6148%]` / in-sample `[-0.5872%, +0.5873%]` (gate within $\pm 2.5\%$) — **PASS**.
-  - Species (70%) boundary concordance: **`100.00%` (`55/55`)** outside the `[65%, 75%]` grey zone (in-sample overall `56/56 = 100.00%`, $\kappa = 1.0000$; LOO-CV unrounded `55/56 = 98.21%`, rounded LOO-CV TSV `56/56 = 100.00%`; gate $\ge 98\%$) — **PASS**.
+- **Measured `w38_btop_query_only_aln_len_dust_no` (`--preset ggdc3`) vs. GGDC 3.0 (`n = 56` Real Pairs, `25.4%–99.4%` F2 dDDH):**
+  - Distance $d_4$ agreement: Pearson $r = 0.999992$ (gate $\ge 0.999$), $\text{MAE} = 0.000355$ (gate $\le 0.002$), $\text{RMSE} = 0.0005$, $\max|\Delta d_4| = 0.001137$ — **PASS**.
+  - Prediction dDDH% (Formula 2): LOO-CV $\text{MAE} = 0.0596\%$ / in-sample `0.0575%` (LOO-CV RMSE `0.0838%`; gate $\le 1.0\%$), LOO-CV 95% Bland-Altman LoA `[-0.1656%, +0.1658%]` / in-sample `[-0.1604%, +0.1604%]` (gate within $\pm 2.5\%$) — **PASS**.
+  - Species (70%) boundary concordance: **`100.00%` (`55/55`)** outside the `[65%, 75%]` grey zone and **`100.00%` (`56/56`, $\kappa = 1.0000$)** overall across both in-sample and LOO-CV (gate $\ge 98\%$) — **PASS**.
   - Subspecies (79%) boundary concordance: **`100.00%` (`56/56`, $\kappa = 1.0000$)** on both in-sample and LOO-CV (gate $\ge 98\%$) — **PASS**.
-  - Model C.I. envelope: `f2` `ci_low` MAE `0.3576%` in-sample / `0.3724%` LOO-CV; `ci_high` MAE `0.1308%` in-sample / `0.1364%` LOO-CV (`100.00%` coverage of GGDC 3.0 point estimates; both $< 0.5\%$) — **PASS**.
+  - Model C.I. envelope: `f2` `ci_low` MAE `0.1307%` in-sample / `0.1364%` LOO-CV; `ci_high` MAE `0.1465%` in-sample / `0.1525%` LOO-CV (`100.00%` coverage of GGDC 3.0 point estimates; both $< 0.5\%$) — **PASS**.
   - Stage C `skani` 2D `(ANI, AF)` prefilter: **0 false negatives** (`100.00%` recall) across all **36** reliable (`mean_cov >= 0.05`) GGDC `dDDH > 50%` pairs from `(ANI=75%, AF=0%)` through `(ANI=85%, AF=20%)`; setting `--prefilter-af >= 5%` cleanly isolates the single `1.55%`-coverage mobile-element artifact (`GCA_003243975.1` vs `GCA_003244105.1`, `d0 = 0.9849`, flagged `LOW_COVERAGE_D4_UNRELIABLE;SKANI_HIGH_ANI_LOW_AF`).
+- **Bioconda Packaging Note:** Verified `mamba search --override-channels -c bioconda -c conda-forge dddh` (`PKG_NAME="dddh"` unclaimed) and isolated zero-R `$PREFIX` installation via `05_admin/bioconda/build.sh` (`blast >=2.12`, `skani >=0.3` runtime only).

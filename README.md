@@ -10,7 +10,7 @@ A reproducible, high-throughput, CLI- and Nextflow-ready genomic distance and di
 - **True GBDP vs. ANIb Window Slicing:** Genomes are **never** shredded into 1,000 bp / 1,020 bp sliding windows (which computes ANIb, not GBDP). Full canonical contigs are aligned reciprocally and trimmed at base-level `BTOP` coordinates (`btop_exact`) or proportional/query-only spans.
 - **Honest Milestone Separation:**
   - **Milestone 1 / 1.5 (Complete):** Deterministic canonical FASTA SHA-256 hashing (`genome_sha256`), symmetric unordered pair primitive (`pair_id`), reciprocal `blastn` and `nucmer --maxmatch` engines, exact `BTOP` greedy-with-trimming, biological QC flags (`qc_flags`), 2D `skani` `(ANI, AF)` prefiltering, pure-Rust `SplitMix64` HSP bootstrapping (`--bootstrap`), unified `dddh` CLI wrapper, SQLite + Apache Parquet caching, FastME trees, and 50-batch Nextflow concurrency.
-  - **Milestone 2 (Complete — Validated on `n = 56` Real GGDC 3.0 Pairs):** Validated across 56 unique bacterial pairs (`25.4%–99.4%` Formula 2 dDDH; [milestone2_n56_ggdc_filled.tsv](01_data/ggdc_benchmark/milestone2_n56_ggdc_filled.tsv)) spanning the species and subspecies boundaries (`DEC-007` **ALL GATES PASS**). Default `--preset ggdc3` (`--word-size 38 --hsp-len-metric aln_len --trim-mode btop_exact --dust no`) achieves $d_4$ Pearson $r = 0.999970$, $\text{MAE} = 0.000499$, and LOO-CV Formula 2 dDDH% $\text{MAE} = 0.2377\%$ (95% LoA `[-0.61%, +0.61%]`, `100.00%` non-grey 70% & 79% concordance) using the bundled empirical model [`ggdc3_calibrated_n56.rds`](02_scripts/R/models/ggdc3_calibrated_n56.rds) (`GGDC3_VALIDATED_N56`).
+  - **Milestone 2 (Complete — Validated on `n = 56` Real GGDC 3.0 Pairs):** Validated across 56 unique bacterial pairs (`25.4%–99.4%` Formula 2 dDDH; [milestone2_n56_ggdc_filled.tsv](01_data/ggdc_benchmark/milestone2_n56_ggdc_filled.tsv)) spanning the species and subspecies boundaries (`DEC-007` **ALL GATES PASS**). Default `--preset ggdc3` (`--word-size 38 --hsp-len-metric aln_len --trim-mode btop_query_only --dust no --soft-masking false`) achieves $d_4$ Pearson $r = 0.999992$, $\text{MAE} = 0.000355$ ($\max |\Delta d_4| = 0.001137$), and LOO-CV Formula 2 dDDH% $\text{MAE} = 0.0596\%$ (95% LoA `[-0.1656%, +0.1658%]`, `100.00%` [56/56] species & subspecies concordance) using the **pure-Rust embedded model** (`--calibrate`, zero R runtime required; matches [`ggdc3_calibrated_n56.rds`](02_scripts/R/models/ggdc3_calibrated_n56.rds) to `0.000100%` max diff).
 
 ---
 
@@ -28,10 +28,10 @@ FASTA QC + SHA256  ──▶  [Optional 2D skani Prefilter: --prefilter-ani / --
          (btop_exact | btop_query_only | interval_proportional | greedy_drop)
                                 │
                                 ▼
-            [Lock-Free JSON Pair Cache] ──▶ [cache_store.R -> SQLite + Parquet]
+            [Lock-Free JSON Pair Cache] ──▶ [Native Rust --calibrate (Zero-R)]
                                 │
                                 ▼
-          [calibrate_dddh.R (GLM Fit/Predict)] + [cluster_and_tree.R (FastME)]
+       [Optional R: SQLite/Parquet Sync + Custom GLM + FastME Trees]
 ```
 
 Key design invariants verified on every build:
@@ -41,13 +41,17 @@ Key design invariants verified on every build:
 
 ---
 
-## Installation
+### Installation & Bioconda Packaging
 
-### Prerequisites
+The runtime core (`dddh` + `dddh-core`) is **ultra-lean** and requires only `BLAST+` (`blast >=2.12`) and `skani >=0.3` — **no R runtime is required** for `--preset ggdc3 --calibrate`, `--bootstrap`, or `--ani`. R packages (`ape`, `DBI`, `RSQLite`, `data.table`, `ggplot2`, `optparse`, `jsonlite`, optional `arrow`) are only invoked when using `--sync-sqlite`, `--parquet-out`, `--build-tree`, `--calibrate-model <rds>`, or validation/plotting scripts.
+
+- **Bioconda Recipe (`v0.1.0`):** Ready in [`05_admin/bioconda/meta.yaml`](05_admin/bioconda/meta.yaml) and [`05_admin/bioconda/build.sh`](05_admin/bioconda/build.sh) (`PKG_NAME="dddh"`, verified offline Rust build + `$PREFIX/share/dddh` layout with zero-R `dddh pair --calibrate` test).
+
+#### Prerequisites (Full Dev / Pipeline Setup)
 - `mamba` or `conda`
 - Rust toolchain (`rustc` / `cargo`, offline `std`-only build — zero crates downloaded)
 
-### One-Command Setup (Workstation or HPC / MetaCentrum)
+#### One-Command Full Environment Setup (Workstation or HPC / MetaCentrum)
 
 ```bash
 git clone https://github.com/kadutrufen/dDDH.git
@@ -93,8 +97,8 @@ dddh query \
   --jobs 8 \
   --out results/query_hits.tsv
 
-# 4. End-to-end all-vs-all: compute GBDP + ANI + bootstrap, calibrate with bundled GGDC 3.0 model,
-#    sync SQLite/Parquet cache, and infer a FastME Newick tree + species clusters (or pass --preset legacy-w11)
+# 4. End-to-end all-vs-all: compute GBDP + ANI + bootstrap + native zero-R calibration,
+#    and optionally sync SQLite/Parquet cache & infer a FastME Newick tree + species clusters (70% cutoff d4=0.0364)
 dddh all-vs-all \
   --inputs clade_assemblies/ \
   --include-self \
@@ -105,8 +109,7 @@ dddh all-vs-all \
   --calibrate \
   --sync-sqlite 04_results/pair_cache.sqlite \
   --parquet-out results/clade_ava.parquet \
-  --build-tree \
-  --d4-cutoff 0.06
+  --build-tree
 
 # 5. Pair-manifest batch execution
 dddh batch \
@@ -136,9 +139,9 @@ bash 02_scripts/tests/run_ggdc_n56_validation.sh --jobs 18
 
 # Standalone Stage C + DEC-007 validation against a calibrated TSV
 Rscript 02_scripts/R/validate_benchmark.R \
-  --local-tsv 04_results/ggdc_n56_validation/w38_btop_exact_aln_len_dust_no_calibrated.tsv \
+  --local-tsv 04_results/ggdc_n56_validation/w38_btop_query_only_aln_len_dust_no_calibrated.tsv \
   --benchmark-tsv 01_data/ggdc_benchmark/milestone2_n56_ggdc_filled.tsv \
-  --out-dir 04_results/ggdc_n56_validation/validation_report_insample
+  --out-dir 04_results/ggdc_n56_validation/validation_report_btop_query_only_insample
 ```
 
 ---
@@ -162,16 +165,16 @@ Additional verified runtime metrics:
 
 | Profile | $d_4$ $r$ | $d_4$ MAE | $d_4$ max | $d_0$ MAE | $d_6$ MAE | LOO-CV F2 MAE | Wall (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `w38_btop_query_only_aln_len_dust_no` | `0.999992` | `0.000355` | `0.001137` | `0.003693` | `0.003112` | `0.0596%` | `57,349` |
+| **`w38_btop_query_only_aln_len_dust_no` (`--preset ggdc3`)** | **`0.999992`** | **`0.000355`** | **`0.001137`** | **`0.003693`** | **`0.003112`** | **`0.0596%`** | **`57,349`** |
 | `w38_btop_exact_aln_len_dust_soft` | `0.999971` | `0.000496` | `0.001679` | `0.004753` | `0.004348` | `0.2417%` | `49,830` |
-| **`w38_btop_exact_aln_len_dust_no` (`--preset ggdc3`)** | **`0.999970`** | **`0.000499`** | **`0.001628`** | **`0.004535`** | **`0.004153`** | **`0.2377%`** | **`47,791`** |
+| `w38_btop_exact_aln_len_dust_no` | `0.999970` | `0.000499` | `0.001628` | `0.004535` | `0.004153` | `0.2377%` | `47,791` |
 | `w46_btop_exact_aln_len_dust_no` | `0.996847` | `0.002166` | `0.032496` | `0.022973` | `0.019352` | `0.9941%` | `45,629` |
 | `w28_btop_exact_aln_len_dust_no` | `0.987552` | `0.003441` | `0.067805` | `0.018105` | `0.014527` | `0.9538%` | `97,412` |
 | `w38_btop_query_only_mean_dust_soft` | `0.999134` | `0.003970` | `0.010045` | `0.000149` | `0.002783` | `0.6135%` | `56,891` |
 | `w38_btop_exact_mean_dust_no` | `0.998989` | `0.004375` | `0.009949` | `0.007359` | `0.004153` | `0.7465%` | `55,772` |
 | `engine_nucmer` (`interval_proportional`) | `0.990112` | `0.012376` | `0.046101` | `0.028267` | `0.018086` | `2.0633%` | `211,985` |
 
-  - *Stage B (`GGDC3_VALIDATED_N56`, `logit(dDDH/100) ~ log(d)` + Model C.I. Envelope):* Formula 2 LOO-CV dDDH% MAE **`0.2377%`** (RMSE `0.3100%`, 95% LoA `[-0.6114%, +0.6148%]`, vs linear `logit ~ d` LOO-CV MAE `7.7589%`), `100.00%` (`55/55`) non-grey `[65%, 75%]` species concordance, `100.00%` (`56/56`) subspecies concordance, Model C.I. LOO-CV MAE `0.3724%` (`ci_low`) / `0.1364%` (`ci_high`) (`0.3576%` / `0.1308%` in-sample, `100%` GGDC point coverage), and `Prob(DDH >= 70%)` LOO-CV MAE `0.1541%` (`0.4073%`/`0.3299%` LOO-CV MAE on F1/F3 dDDH%).
+  - *Stage B (`GGDC3_VALIDATED_N56`, `logit(dDDH/100) ~ log(d)` + Model C.I. Envelope, embedded in native Rust):* Formula 2 LOO-CV dDDH% MAE **`0.0596%`** (in-sample `0.0575%`, LOO-CV RMSE `0.0838%`, 95% LoA `[-0.1656%, +0.1658%]`, vs linear `logit ~ d` LOO-CV MAE `7.7350%`), `100.00%` (`56/56` overall & `55/55` non-grey `[65%, 75%]`) species concordance, `100.00%` (`56/56`) subspecies concordance, Model C.I. LOO-CV MAE `0.1364%` (`ci_low`) / `0.1525%` (`ci_high`) (`0.1307%` / `0.1465%` in-sample, `100%` GGDC point coverage), and `Prob(DDH >= 70%)` LOO-CV MAE `0.0806%` (`0.1792%`/`0.1608%` LOO-CV MAE on F1/F3 dDDH%). Native Rust `dddh-core --calibrate` matches R `calibrate_dddh.R` across all 56 pairs to **`0.000100%` max diff** (`0` flag mismatches).
   - *Stage C (`skani` 2D Prefilter Grid):* **0 false negatives (`100%` recall)** across all 36 reliable (`mean_cov >= 0.05`) `dDDH > 50%` pairs from `(ANI=75%, AF=0%)` through `(ANI=85%, AF=20%)`; `--prefilter-af >= 5%` safely excludes the 1.55%-coverage mobile-element artifact (`GCA_003243975.1` vs `GCA_003244105.1`).
 - **Pure-Rust HSP Bootstrapping (`--bootstrap 100`):** Added **6 ms** summed bootstrap CPU time across all 48 pairs (`30,358 ms` vs `32,604 ms` wall clock with `--word-size 38`); `48/48` point estimates fell inside their 95% empirical intervals (`d4_boot_sd` median `0.000738`, max `0.064954`).
 - **50-Batch Concurrent Shared-Cache Stress Test (`02_scripts/tests/stress_test_50_batches.sh`):** Executed 50 overlapping 4-pair batches (**200** total pair evaluations spanning **55** unique pairs from **12** genomes, `maxForks = 20`, `--word-size 38 --bootstrap 100`) in **22.402 s** wall clock (`527,048 KB` Nextflow Peak RSS), achieving a `44%` (`88/200`) cache-hit rate across overlapping waves with **0** corrupted JSONs (`55/55` valid), **0** incomplete BLASTDB dirs (`12/12` `.ready`), **0** leftover `.tmp.*` files, **0.0** spread across duplicate evaluations, and **50/50** SQLite run records synced cleanly.
@@ -182,10 +185,11 @@ Additional verified runtime metrics:
 
 | Directory / File | Purpose |
 | :--- | :--- |
-| [`02_scripts/cli/dddh`](02_scripts/cli/dddh) | Unified end-user CLI wrapper integrating Rust core + R downstream post-processing |
-| [`02_scripts/core_rust/`](02_scripts/core_rust/Cargo.toml) | Zero-dependency Rust core (`blast_aligner`, `mummer_aligner`, `hsp_trimming`, `skani_prefilter`, `pair_cache`, `output_manifest`) |
-| [`02_scripts/R/`](02_scripts/R/) | R scripts for SQLite/Parquet sync, GGDC submission bundling/ingestion/Pareto scoring, GLM calibration, and FastME trees |
-| [`02_scripts/R/models/ggdc3_calibrated_n56.rds`](02_scripts/R/models/ggdc3_calibrated_n56.rds) | Validated `n = 56` GGDC 3.0 log-distance GLM + Model C.I. variance envelope bundle (+ [`ggdc3_calibrated_n56.json`](02_scripts/R/models/ggdc3_calibrated_n56.json) provenance) |
+| [`02_scripts/cli/dddh`](02_scripts/cli/dddh) | Unified `$PREFIX`-aware CLI wrapper orchestrating Rust core + native `--calibrate` + optional R helpers |
+| [`02_scripts/core_rust/`](02_scripts/core_rust/Cargo.toml) | Pure-`std` Rust core (`blast_aligner`, `mummer_aligner`, `hsp_trimming`, `skani_prefilter`, `calibration`, `pair_cache`, `output_manifest`) + embedded `GGDC3_VALIDATED_N56` asset |
+| [`02_scripts/R/`](02_scripts/R/) | Optional R scripts for SQLite/Parquet sync, GGDC submission bundling/ingestion/Pareto scoring, custom `.rds` GLM fit/predict, and FastME trees |
+| [`02_scripts/R/models/ggdc3_calibrated_n56.rds`](02_scripts/R/models/ggdc3_calibrated_n56.rds) | Validated `n = 56` GGDC 3.0 log-distance GLM + Model C.I. variance envelope bundle (+ [`ggdc3_calibrated_n56.json`](02_scripts/R/models/ggdc3_calibrated_n56.json) embedded into Rust core) |
+| [`05_admin/bioconda/`](05_admin/bioconda/meta.yaml) | Ultra-lean Bioconda recipe (`blast >=2.12` + `skani >=0.3` runtime only; zero R runtime dependency) |
 | [`02_scripts/workflows/`](02_scripts/workflows/dddh_pipeline.nf) | Nextflow DSL2 pipeline (`local` and `pbs_metacentrum` profiles) |
 | [`02_scripts/tests/`](02_scripts/tests/run_tests.sh) | Strict integration suite (`run_tests.sh --strict-env`), parameter sweep, and 50-batch stress test |
 | [`03_docs/SPEC.md`](03_docs/SPEC.md) | Mathematical specification, trimming rules, cache layout, and QC guardrail definitions |

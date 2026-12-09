@@ -6,6 +6,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use crate::blast_aligner::BlastConfig;
+use crate::calibration::CalibrationModel;
 use crate::fasta_parser::GenomeQualityControl;
 use crate::hsp_trimming::BootstrapMetrics;
 use crate::mummer_aligner::MummerConfig;
@@ -163,11 +164,28 @@ fn format_optional_usize(optional_value: Option<usize>) -> String {
     }
 }
 
+fn format_optional_bool(optional_flag: Option<bool>) -> &'static str {
+    match optional_flag {
+        Some(true) => "TRUE",
+        Some(false) => "FALSE",
+        None => "NA",
+    }
+}
+
+fn format_required_bool(flag_value: bool) -> &'static str {
+    if flag_value {
+        "TRUE"
+    } else {
+        "FALSE"
+    }
+}
+
 pub fn write_tsv_results(
     output_path: &Path,
     pair_rows: &[PairOutputRow],
     include_skani_columns: bool,
     include_bootstrap_columns: bool,
+    calibration_model: Option<&CalibrationModel>,
 ) -> Result<(), String> {
     if let Some(parent_directory) = output_path.parent() {
         if !parent_directory.as_os_str().is_empty() {
@@ -198,6 +216,13 @@ pub fn write_tsv_results(
         write!(
             buffered_writer,
             "\td0_boot_low\td0_boot_high\td4_boot_low\td4_boot_high\td4_boot_sd\td6_boot_low\td6_boot_high"
+        )
+        .map_err(|io_error| format!("Write error: {}", io_error))?;
+    }
+    if calibration_model.is_some() {
+        write!(
+            buffered_writer,
+            "\tdddh_f1_pct\tdddh_f1_ci_low\tdddh_f1_ci_high\tprob_dddh_ge_70_f1\tdddh_f2_pct\tdddh_f2_ci_low\tdddh_f2_ci_high\tprob_dddh_ge_70_f2\tdddh_f3_pct\tdddh_f3_ci_low\tdddh_f3_ci_high\tprob_dddh_ge_70_f3\tspecies_same_70\tsubspecies_same_79\tborderline_70_flag\tdelta_gc_gt1pct_flag\tlow_cov_d4_unreliable_flag\tskani_high_ani_low_af_flag\tcalibration_status"
         )
         .map_err(|io_error| format!("Write error: {}", io_error))?;
     }
@@ -267,6 +292,40 @@ pub fn write_tsv_results(
                 write!(buffered_writer, "\tNA\tNA\tNA\tNA\tNA\tNA\tNA")
                     .map_err(|io_error| format!("Write error: {}", io_error))?;
             }
+        }
+        if let Some(active_calibration) = calibration_model {
+            let calibrated_row = active_calibration.calibrate_pair_row(
+                &pair_row.status,
+                pair_row.distance_d0,
+                pair_row.distance_d4,
+                pair_row.distance_d6,
+                pair_row.delta_gc,
+                &pair_row.qc_flags,
+            );
+            write!(
+                buffered_writer,
+                "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                format_optional_float(calibrated_row.dddh_f1_pct, 4),
+                format_optional_float(calibrated_row.dddh_f1_ci_low, 4),
+                format_optional_float(calibrated_row.dddh_f1_ci_high, 4),
+                format_optional_float(calibrated_row.prob_dddh_ge_70_f1, 4),
+                format_optional_float(calibrated_row.dddh_f2_pct, 4),
+                format_optional_float(calibrated_row.dddh_f2_ci_low, 4),
+                format_optional_float(calibrated_row.dddh_f2_ci_high, 4),
+                format_optional_float(calibrated_row.prob_dddh_ge_70_f2, 4),
+                format_optional_float(calibrated_row.dddh_f3_pct, 4),
+                format_optional_float(calibrated_row.dddh_f3_ci_low, 4),
+                format_optional_float(calibrated_row.dddh_f3_ci_high, 4),
+                format_optional_float(calibrated_row.prob_dddh_ge_70_f3, 4),
+                format_optional_bool(calibrated_row.species_same_70),
+                format_optional_bool(calibrated_row.subspecies_same_79),
+                format_optional_bool(calibrated_row.borderline_70_flag),
+                format_required_bool(calibrated_row.delta_gc_gt1pct_flag),
+                format_required_bool(calibrated_row.low_cov_d4_unreliable_flag),
+                format_required_bool(calibrated_row.skani_high_ani_low_af_flag),
+                calibrated_row.calibration_status,
+            )
+            .map_err(|io_error| format!("Write error: {}", io_error))?;
         }
         writeln!(buffered_writer).map_err(|io_error| format!("Write error: {}", io_error))?;
     }
@@ -409,6 +468,7 @@ pub fn write_run_manifest(
     prefilter_ani_cutoff: f64,
     prefilter_af_cutoff: f64,
     bootstrap_replicates: usize,
+    calibration_status_opt: Option<&str>,
     qc_thresholds: &QualityControlThresholds,
     engine_config: ManifestEngineConfig<'_>,
     genome_list: &[GenomeQualityControl],
@@ -642,6 +702,18 @@ pub fn write_run_manifest(
         buffered_writer,
         "    \"bootstrap_replicates\": {},",
         bootstrap_replicates
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "    \"calibrated\": {},",
+        calibration_status_opt.is_some()
+    )
+    .map_err(|io_error| format!("Write error: {}", io_error))?;
+    writeln!(
+        buffered_writer,
+        "    \"calibration_status\": {},",
+        format_nullable_str(calibration_status_opt)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(buffered_writer, "    \"ani_enabled\": {},", ani_enabled)

@@ -1,6 +1,7 @@
 //! dddh-core CLI: pair, query, all-vs-all, batch, and parse-hsps.
 
 mod blast_aligner;
+mod calibration;
 mod fasta_parser;
 mod hsp_trimming;
 mod mummer_aligner;
@@ -874,6 +875,8 @@ fn print_usage() {
           --jobs <N>                     Concurrent pair workers (default: 1)\n\
           --engine <blastn|nucmer>       Alignment backend engine (default: blastn)\n\
           --bootstrap <N>                GBDP trimmed-HSP bootstrap replicates (default: 0 = disabled)\n\
+          --calibrate                    Append native GGDC 3.0 calibrated dDDH%%, Model C.I., and Prob(DDH >= 70%%) columns\n\
+          --calibrate-json <path>        Use custom exported calibration JSON file (implies --calibrate)\n\
           --threads-per-blast <N>        Threads per alignment worker (default: 1)\n\
           --trim-mode <mode>             btop_exact (default) | btop_query_only | interval_proportional | interval_query_only | greedy_drop\n\
           --hsp-len-metric <metric>      mean_span (default) | query_span | aln_len\n\
@@ -1049,6 +1052,8 @@ fn run_cli() -> Result<(), String> {
     let mut worker_jobs = 1usize;
     let mut engine_name = "blastn".to_string();
     let mut bootstrap_replicates = 0usize;
+    let mut calibrate_enabled = false;
+    let mut calibrate_json_path: Option<PathBuf> = None;
 
     let mut blastn_override: Option<String> = None;
     let mut makeblastdb_override: Option<String> = None;
@@ -1266,6 +1271,15 @@ fn run_cli() -> Result<(), String> {
                         .parse()
                         .map_err(|parse_error| format!("Invalid --bootstrap: {}", parse_error))?;
             }
+            "--calibrate" => calibrate_enabled = true,
+            "--calibrate-json" => {
+                calibrate_enabled = true;
+                calibrate_json_path = Some(PathBuf::from(read_next_argument(
+                    remaining_args,
+                    &mut arg_index,
+                    "--calibrate-json",
+                )?));
+            }
             "--ani" => ani_enabled = true,
             "--prefilter-ani" => {
                 prefilter_ani_cutoff =
@@ -1323,6 +1337,16 @@ fn run_cli() -> Result<(), String> {
         }
         arg_index += 1;
     }
+
+    let calibration_model = if calibrate_enabled {
+        let loaded_model = match &calibrate_json_path {
+            Some(custom_json_path) => calibration::CalibrationModel::from_json_path(custom_json_path)?,
+            None => calibration::CalibrationModel::embedded()?,
+        };
+        Some(loaded_model)
+    } else {
+        None
+    };
 
     let resolved_output_tsv = output_tsv_path.ok_or("Missing required --out <tsv>")?;
     let (alignment_backend, blastn_version, makeblastdb_version, nucmer_version) =
@@ -1464,6 +1488,7 @@ fn run_cli() -> Result<(), String> {
         &pair_rows,
         include_skani_columns,
         bootstrap_replicates > 0,
+        calibration_model.as_ref(),
     )?;
     if let Some(matrix_path) = matrix_output_path {
         write_symmetric_matrix(&matrix_path, &genome_list, &pair_rows, &matrix_metric)?;
@@ -1484,6 +1509,9 @@ fn run_cli() -> Result<(), String> {
             prefilter_ani_cutoff,
             prefilter_af_cutoff,
             bootstrap_replicates,
+            calibration_model
+                .as_ref()
+                .map(|model_ref| model_ref.calibration_status.as_str()),
             &qc_thresholds,
             alignment_backend.as_manifest_config(),
             &genome_list,

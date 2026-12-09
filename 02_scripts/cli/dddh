@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# dddh — Unified CLI wrapper orchestrating dddh-core (Rust GBDP engine) and R downstream
-# calibration (calibrate_dddh.R), SQLite/Parquet sync (cache_store.R), and FastME trees (cluster_and_tree.R).
+# dddh — Unified CLI wrapper orchestrating dddh-core (Rust GBDP engine + native zero-R calibration)
+# and optional R downstream workflows (custom .rds calibration, SQLite/Parquet sync, FastME trees).
 
 WRAPPER_VERSION="0.1.0"
 
@@ -24,31 +24,53 @@ resolve_script_path() {
   echo "${resolved_directory}/$(basename "${candidate_path}")"
 }
 
-resolve_repo_root() {
-  if [[ -n "${DDDH_REPO_ROOT:-}" && -f "${DDDH_REPO_ROOT}/02_scripts/R/cache_store.R" ]]; then
-    echo "${DDDH_REPO_ROOT}"
+resolve_share_dir() {
+  if [[ -n "${DDDH_SHARE_DIR:-}" && -f "${DDDH_SHARE_DIR}/R/cache_store.R" ]]; then
+    echo "${DDDH_SHARE_DIR}"
     return 0
   fi
+
   local resolved_script
   resolved_script="$(resolve_script_path)"
-  local script_parent_root
-  script_parent_root="$(cd "$(dirname "${resolved_script}")/../.." && pwd)"
-  if [[ -f "${script_parent_root}/02_scripts/R/cache_store.R" ]]; then
-    echo "${script_parent_root}"
+  local wrapper_dir
+  wrapper_dir="$(cd -P "$(dirname "${resolved_script}")" && pwd)"
+
+  local caller_dir
+  caller_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local caller_prefix_share
+  caller_prefix_share="$(cd -P "${caller_dir}/.." && pwd)/share/dddh"
+  if [[ -f "${caller_prefix_share}/R/cache_store.R" ]]; then
+    echo "${caller_prefix_share}"
     return 0
   fi
-  if [[ -f "$(pwd)/02_scripts/R/cache_store.R" ]]; then
-    pwd
+
+  local wrapper_prefix_share
+  wrapper_prefix_share="$(cd -P "${wrapper_dir}/.." && pwd)/share/dddh"
+  if [[ -f "${wrapper_prefix_share}/R/cache_store.R" ]]; then
+    echo "${wrapper_prefix_share}"
     return 0
   fi
-  echo "ERROR: Cannot locate dDDH_tool R scripts directory (02_scripts/R/cache_store.R). Symlink 02_scripts/cli/dddh into \$CONDA_PREFIX/bin/dddh or set DDDH_REPO_ROOT." >&2
-  return 1
+
+  local dev_scripts_dir
+  dev_scripts_dir="$(cd -P "${wrapper_dir}/.." && pwd)"
+  if [[ -f "${dev_scripts_dir}/R/cache_store.R" ]]; then
+    echo "${dev_scripts_dir}"
+    return 0
+  fi
+
+  if [[ -n "${DDDH_REPO_ROOT:-}" && -f "${DDDH_REPO_ROOT}/02_scripts/R/cache_store.R" ]]; then
+    echo "${DDDH_REPO_ROOT}/02_scripts"
+    return 0
+  fi
+
+  echo ""
+  return 0
 }
 
 resolve_dddh_core_binary() {
-  local repository_root="$1"
+  local share_directory="$1"
   local caller_dir
-  caller_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  caller_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   if [[ -x "${caller_dir}/dddh-core" ]]; then
     echo "${caller_dir}/dddh-core"
     return 0
@@ -57,13 +79,28 @@ resolve_dddh_core_binary() {
     command -v dddh-core
     return 0
   fi
-  local cargo_release_binary="${repository_root}/02_scripts/core_rust/target/release/dddh-core"
-  if [[ -x "${cargo_release_binary}" ]]; then
-    echo "${cargo_release_binary}"
-    return 0
+  if [[ -n "${share_directory}" ]]; then
+    local dev_release_binary="${share_directory}/core_rust/target/release/dddh-core"
+    if [[ -x "${dev_release_binary}" ]]; then
+      echo "${dev_release_binary}"
+      return 0
+    fi
   fi
-  echo "ERROR: Could not locate 'dddh-core' binary in caller dir, PATH, or target/release." >&2
+  echo "ERROR: Could not locate 'dddh-core' binary next to 'dddh' or on PATH." >&2
   return 1
+}
+
+require_optional_r_tooling() {
+  local share_directory="$1"
+  local requested_flag="$2"
+  if ! command -v Rscript >/dev/null 2>&1; then
+    echo "ERROR: ${requested_flag} requires optional R tooling ('Rscript' not found on PATH). Native '--calibrate' runs directly in Rust without R. To enable optional SQLite/tree/custom-.rds workflows, install: conda install -c conda-forge r-base r-data.table r-optparse r-jsonlite r-dbi r-rsqlite r-ape" >&2
+    exit 1
+  fi
+  if [[ -z "${share_directory}" || ! -d "${share_directory}/R" ]]; then
+    echo "ERROR: ${requested_flag} could not locate helper R scripts under \$PREFIX/share/dddh/R or \$DDDH_SHARE_DIR." >&2
+    exit 1
+  fi
 }
 
 print_wrapper_help() {
@@ -78,14 +115,15 @@ USAGE:
   dddh parse-hsps --hsp-tsv-ab <tsv1> --hsp-tsv-ba <tsv2> --len-a <N> --len-b <M> [OPTIONS]
   dddh version
 
-HIGH-LEVEL WORKFLOW PRESETS & POST-PROCESSING FLAGS (handled by wrapper):
-  --preset <ggdc3|legacy-w11>     Parameter preset [default: ggdc3 = --word-size 38 --hsp-len-metric aln_len --trim-mode btop_exact --dust no --soft-masking false]
-  --calibrate                     Run calibrate_dddh.R (--mode predict) using bundled GGDC 3.0 56-pair model -> <out_stem>_calibrated.tsv
-  --calibrate-model <model.rds>   Run calibrate_dddh.R (--mode predict) with custom .rds model -> <out_stem>_calibrated.tsv
-  --sync-sqlite <db.sqlite>       Sync TSV + run manifest via cache_store.R into SQLite
-  --parquet-out <file.parquet>    Export deduplicated cache table to Parquet (requires --sync-sqlite)
-  --build-tree                    Run cluster_and_tree.R -> <out_stem>_{d4_matrix.tsv,fastme_tree.nwk,d4_clusters.tsv}
-  --d4-cutoff <float>             Clustering distance threshold for --build-tree (default: 0.06)
+PRESETS & NATIVE / OPTIONAL POST-PROCESSING FLAGS:
+  --preset <ggdc3|legacy-w11>     Parameter preset [default: ggdc3 (word-size 38, aln_len, btop_query_only, dust no, soft-masking false)]
+  --calibrate                     Native pure-Rust GGDC 3.0 calibration (zero R required) appended directly to --out
+  --calibrate-json <model.json>   Native pure-Rust calibration using custom exported JSON model (zero R required)
+  --calibrate-model <model.rds>   [Optional R] Run calibrate_dddh.R (--mode predict) with custom .rds -> <out_stem>_calibrated.tsv
+  --sync-sqlite <db.sqlite>       [Optional R] Sync TSV + run manifest via cache_store.R into SQLite
+  --parquet-out <file.parquet>    [Optional R + r-arrow] Export deduplicated cache table to Parquet (requires --sync-sqlite)
+  --build-tree                    [Optional R] Run cluster_and_tree.R -> <out_stem>_{d4_matrix.tsv,fastme_tree.nwk,d4_clusters.tsv}
+  --d4-cutoff <float>             Clustering distance threshold for --build-tree (default: 0.0364 for ggdc3 / 0.06 for legacy-w11)
   --low-cov-d4-action <mode>      Low-coverage action for --build-tree: mask_to_one (default) | warn_only | error
 
 CORE dddh-core ALIGNMENT & QC FLAGS (passed straight through):
@@ -97,8 +135,8 @@ CORE dddh-core ALIGNMENT & QC FLAGS (passed straight through):
   --engine <blastn|nucmer>        Alignment engine (default: blastn)
   --bootstrap <N>                 GBDP trimmed-HSP bootstrap replicates (default: 0)
   --threads-per-blast <N>         Threads per alignment worker (default: 1)
-  --trim-mode <mode>              btop_exact (default) | btop_query_only | interval_proportional | interval_query_only | greedy_drop
-  --hsp-len-metric <metric>       mean_span (default) | query_span | aln_len
+  --trim-mode <mode>              btop_exact (raw core default) | btop_query_only (ggdc3 preset) | interval_proportional | interval_query_only | greedy_drop
+  --hsp-len-metric <metric>       mean_span (raw core default) | query_span | aln_len (ggdc3 preset)
   --min-hsp-len <bp>              Minimum surviving segment length (default: 1)
   --min-mean-cov <float>          Mean coverage QC threshold (default: 0.05)
   --min-hsp-total-bp <N>          Optional trimmed HSP bp floor for LOW_COVERAGE_D4_UNRELIABLE (default: 0)
@@ -107,7 +145,7 @@ CORE dddh-core ALIGNMENT & QC FLAGS (passed straight through):
   --prefilter-af <float>          Skip alignment below min(skani_af_query, skani_af_ref) cutoff (default: 0.0)
   --task <blastn>                 BLAST task (default: blastn)
   --evalue <val>                  BLAST evalue threshold (default: 10)
-  --word-size <N>                 BLAST word size override (e.g. 38 for ~26x speedup)
+  --word-size <N>                 BLAST word size override (e.g. 38 for GGDC 3.0 parity)
   --dust <yes|no|params>          BLAST dust filter (default: no)
   --soft-masking <true|false>     BLAST soft masking (default: false)
   --max-target-seqs <N>           BLAST max_target_seqs (default: 100000)
@@ -116,10 +154,10 @@ HELP_TEXT
 }
 
 print_versions() {
-  local repository_root
-  repository_root="$(resolve_repo_root)"
+  local share_directory
+  share_directory="$(resolve_share_dir)"
   local core_binary
-  core_binary="$(resolve_dddh_core_binary "${repository_root}")"
+  core_binary="$(resolve_dddh_core_binary "${share_directory}")"
 
   local core_version
   core_version="$("${core_binary}" --help 2>&1 | head -n 1 || echo "unknown")"
@@ -139,27 +177,32 @@ print_versions() {
     skani_version="$(skani --version 2>&1 | head -n 1 || echo "unknown")"
   fi
 
-  local nucmer_version="not found"
+  local nucmer_version="not installed (optional)"
   if command -v nucmer >/dev/null 2>&1; then
     nucmer_version="$(nucmer --version 2>&1 | grep -v '^[[:space:]]*$' | head -n 1 || echo "unknown")"
   fi
 
-  local r_version="not found"
+  local r_version="not installed (optional)"
   if command -v Rscript >/dev/null 2>&1; then
     r_version="$(Rscript --version 2>&1 | head -n 1 || echo "unknown")"
   fi
 
-  local nextflow_version="not found"
+  local nextflow_version="not installed (optional)"
   if command -v nextflow >/dev/null 2>&1; then
     nextflow_version="$(nextflow -version 2>&1 | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^[[:space:]]+//; s/[[:space:]]+$//' || echo "unknown")"
   fi
 
-  local bundle_status="missing"
-  if [[ -f "${repository_root}/02_scripts/R/models/ggdc3_calibrated_n56.rds" ]]; then
-    bundle_status="${repository_root}/02_scripts/R/models/ggdc3_calibrated_n56.rds"
+  local share_location="none (standalone zero-R mode)"
+  if [[ -n "${share_directory}" ]]; then
+    share_location="${share_directory}"
   fi
 
-  echo "dddh wrapper ${WRAPPER_VERSION} (repo: ${repository_root})"
+  local bundle_status="embedded native Rust (GGDC3_VALIDATED_N56, zero-R)"
+  if [[ -n "${share_directory}" && -f "${share_directory}/R/models/ggdc3_calibrated_n56.rds" ]]; then
+    bundle_status="${bundle_status}; R RDS: ${share_directory}/R/models/ggdc3_calibrated_n56.rds"
+  fi
+
+  echo "dddh wrapper ${WRAPPER_VERSION} (share: ${share_location})"
   echo "dddh-core:    ${core_version}"
   echo "blastn:       ${blastn_version}"
   echo "makeblastdb:  ${makeblastdb_version}"
@@ -188,8 +231,8 @@ case "${SUBCOMMAND}" in
     exit 0
     ;;
   parse-hsps)
-    REPO_ROOT="$(resolve_repo_root)"
-    DDDH_CORE_BIN="$(resolve_dddh_core_binary "${REPO_ROOT}")"
+    SHARE_DIR="$(resolve_share_dir)"
+    DDDH_CORE_BIN="$(resolve_dddh_core_binary "${SHARE_DIR}")"
     exec "${DDDH_CORE_BIN}" parse-hsps "$@"
     ;;
   pair|query|all-vs-all|batch)
@@ -200,17 +243,17 @@ case "${SUBCOMMAND}" in
     ;;
 esac
 
-REPO_ROOT="$(resolve_repo_root)"
-DDDH_CORE_BIN="$(resolve_dddh_core_binary "${REPO_ROOT}")"
-R_SCRIPTS_DIR="${REPO_ROOT}/02_scripts/R"
+SHARE_DIR="$(resolve_share_dir)"
+DDDH_CORE_BIN="$(resolve_dddh_core_binary "${SHARE_DIR}")"
 
 PRESET_NAME="ggdc3"
-CALIBRATE_ENABLED=0
+NATIVE_CALIBRATE=0
+CALIBRATE_JSON_PATH=""
 CALIBRATE_MODEL_RDS=""
 SYNC_SQLITE_PATH=""
 PARQUET_OUT_PATH=""
 BUILD_TREE_ENABLED=0
-TREE_D4_CUTOFF="0.06"
+TREE_D4_CUTOFF=""
 TREE_LOW_COV_ACTION="mask_to_one"
 
 ENGINE_EXPLICIT="blastn"
@@ -248,12 +291,19 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --calibrate)
-      CALIBRATE_ENABLED=1
+      NATIVE_CALIBRATE=1
+      CORE_ARGS+=("$1")
       shift
+      ;;
+    --calibrate-json)
+      require_flag_value "$1" "$#"
+      NATIVE_CALIBRATE=1
+      CALIBRATE_JSON_PATH="$2"
+      CORE_ARGS+=("$1" "$2")
+      shift 2
       ;;
     --calibrate-model)
       require_flag_value "$1" "$#"
-      CALIBRATE_ENABLED=1
       CALIBRATE_MODEL_RDS="$2"
       shift 2
       ;;
@@ -360,7 +410,7 @@ case "${PRESET_NAME}" in
       CORE_ARGS+=(--hsp-len-metric aln_len)
     fi
     if [[ "${HAS_TRIM_MODE}" -eq 0 ]]; then
-      CORE_ARGS+=(--trim-mode btop_exact)
+      CORE_ARGS+=(--trim-mode btop_query_only)
     fi
     if [[ "${ENGINE_EXPLICIT}" == "blastn" ]]; then
       if [[ "${HAS_WORD_SIZE}" -eq 0 ]]; then
@@ -373,8 +423,14 @@ case "${PRESET_NAME}" in
         CORE_ARGS+=(--soft-masking false)
       fi
     fi
+    if [[ -z "${TREE_D4_CUTOFF}" ]]; then
+      TREE_D4_CUTOFF="0.0364"
+    fi
     ;;
   legacy-w11)
+    if [[ -z "${TREE_D4_CUTOFF}" ]]; then
+      TREE_D4_CUTOFF="0.06"
+    fi
     ;;
   *)
     echo "ERROR: Invalid --preset '${PRESET_NAME}'. Expected 'ggdc3' or 'legacy-w11'." >&2
@@ -382,12 +438,9 @@ case "${PRESET_NAME}" in
     ;;
 esac
 
-if [[ "${CALIBRATE_ENABLED}" -eq 1 && -z "${CALIBRATE_MODEL_RDS}" ]]; then
-  CALIBRATE_MODEL_RDS="${R_SCRIPTS_DIR}/models/ggdc3_calibrated_n56.rds"
-  if [[ ! -f "${CALIBRATE_MODEL_RDS}" ]]; then
-    echo "ERROR: Bundled GGDC 3.0 model not found at ${CALIBRATE_MODEL_RDS}. Pass --calibrate-model <path>." >&2
-    exit 1
-  fi
+if [[ -n "${CALIBRATE_MODEL_RDS}" && "${NATIVE_CALIBRATE}" -eq 1 ]]; then
+  echo "ERROR: Pass either native --calibrate / --calibrate-json OR optional R --calibrate-model <rds>, not both." >&2
+  exit 1
 fi
 
 if [[ -n "${PARQUET_OUT_PATH}" && -z "${SYNC_SQLITE_PATH}" ]]; then
@@ -395,9 +448,19 @@ if [[ -n "${PARQUET_OUT_PATH}" && -z "${SYNC_SQLITE_PATH}" ]]; then
   exit 1
 fi
 
-if [[ "${CALIBRATE_ENABLED}" -eq 1 || -n "${CALIBRATE_MODEL_RDS}" || -n "${SYNC_SQLITE_PATH}" || "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
+if [[ -n "${CALIBRATE_MODEL_RDS}" ]]; then
+  require_optional_r_tooling "${SHARE_DIR}" "--calibrate-model"
+fi
+if [[ -n "${SYNC_SQLITE_PATH}" ]]; then
+  require_optional_r_tooling "${SHARE_DIR}" "--sync-sqlite"
+fi
+if [[ "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
+  require_optional_r_tooling "${SHARE_DIR}" "--build-tree"
+fi
+
+if [[ "${NATIVE_CALIBRATE}" -eq 1 || -n "${CALIBRATE_MODEL_RDS}" || -n "${SYNC_SQLITE_PATH}" || "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
   if [[ -z "${OUTPUT_TSV_PATH}" ]]; then
-    echo "ERROR: --out <tsv> is required when using --calibrate, --calibrate-model, --sync-sqlite, or --build-tree." >&2
+    echo "ERROR: --out <tsv> is required when using --calibrate, --calibrate-json, --calibrate-model, --sync-sqlite, or --build-tree." >&2
     exit 1
   fi
 fi
@@ -425,7 +488,7 @@ if [[ "${OUTPUT_STEM}" == "${OUTPUT_TSV_PATH}" ]]; then
 fi
 
 if [[ -n "${CALIBRATE_MODEL_RDS}" ]]; then
-  Rscript "${R_SCRIPTS_DIR}/calibrate_dddh.R" \
+  Rscript "${SHARE_DIR}/R/calibrate_dddh.R" \
     --mode predict \
     --local-tsv "${OUTPUT_TSV_PATH}" \
     --model-rds "${CALIBRATE_MODEL_RDS}" \
@@ -441,7 +504,7 @@ if [[ -n "${SYNC_SQLITE_PATH}" ]]; then
   if [[ -n "${PARQUET_OUT_PATH}" ]]; then
     CACHE_STORE_ARGS+=(--parquet-out "${PARQUET_OUT_PATH}")
   fi
-  Rscript "${R_SCRIPTS_DIR}/cache_store.R" "${CACHE_STORE_ARGS[@]}"
+  Rscript "${SHARE_DIR}/R/cache_store.R" "${CACHE_STORE_ARGS[@]}"
 fi
 
 if [[ "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
@@ -459,5 +522,5 @@ if [[ "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
   if [[ "${PREFILTER_ACTIVE}" == "1" ]]; then
     TREE_ARGS+=(--prefilter-fill-dist 1.0)
   fi
-  Rscript "${R_SCRIPTS_DIR}/cluster_and_tree.R" "${TREE_ARGS[@]}"
+  Rscript "${SHARE_DIR}/R/cluster_and_tree.R" "${TREE_ARGS[@]}"
 fi
