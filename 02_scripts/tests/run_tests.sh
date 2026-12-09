@@ -179,6 +179,44 @@ printf "%s\n%s\n%s\n" "${FASTA_REORDERED}" "${FASTA_REPEATS}" "${FASTA_DIVERGED}
   --out "${OUTPUT_DIR}/guardrail_all_vs_all.tsv" \
   --manifest "${OUTPUT_DIR}/guardrail_manifest.json"
 
+"${DDDH_WRAPPER_BIN}" all-vs-all --inputs "${GUARDRAIL_DIR}" --include-self \
+  --ani --bootstrap 100 --calibrate --no-cache \
+  --jobs 1 --threads-per-blast 1 \
+  --out "${OUTPUT_DIR}/lpt_determinism_jobs1.tsv"
+
+"${DDDH_WRAPPER_BIN}" all-vs-all --inputs "${GUARDRAIL_DIR}" --include-self \
+  --ani --bootstrap 100 --calibrate --no-cache \
+  --jobs 4 --threads-per-blast 1 \
+  --out "${OUTPUT_DIR}/lpt_determinism_jobs4.tsv"
+
+for worker_label in jobs1 jobs4; do
+  awk -F'\t' '
+    NR == 1 {
+      skip_col = 0
+      for (field_idx = 1; field_idx <= NF; field_idx++) {
+        if ($field_idx == "elapsed_ms") {
+          skip_col = field_idx
+        }
+      }
+    }
+    {
+      out_line = ""
+      for (field_idx = 1; field_idx <= NF; field_idx++) {
+        if (field_idx != skip_col) {
+          out_line = (out_line == "" ? $field_idx : out_line "\t" $field_idx)
+        }
+      }
+      print out_line
+    }
+  ' "${OUTPUT_DIR}/lpt_determinism_${worker_label}.tsv" > "${OUTPUT_DIR}/lpt_determinism_${worker_label}_no_elapsed.tsv"
+done
+
+if ! cmp -s "${OUTPUT_DIR}/lpt_determinism_jobs1_no_elapsed.tsv" "${OUTPUT_DIR}/lpt_determinism_jobs4_no_elapsed.tsv"; then
+  echo "FAIL: --jobs 1 vs --jobs 4 TSV outputs diverged (excluding elapsed_ms)!" >&2
+  diff -u "${OUTPUT_DIR}/lpt_determinism_jobs1_no_elapsed.tsv" "${OUTPUT_DIR}/lpt_determinism_jobs4_no_elapsed.tsv" >&2 || true
+  exit 1
+fi
+
 REAL_MERIDIANIBACTER="${REPO_ROOT}/01_data/bacterial_genomes/GCA_003243975.1_ASM324397v1_genomic.fa"
 REAL_EREMIOBACTER="${REPO_ROOT}/01_data/bacterial_genomes/GCA_003244105.1_ASM324410v1_genomic.fa"
 if [[ -f "${REAL_MERIDIANIBACTER}" && -f "${REAL_EREMIOBACTER}" ]]; then
@@ -373,6 +411,13 @@ stopifnot(
   grepl("LOW_COVERAGE_D4_UNRELIABLE", low_cov_ref_row$qc_flags, fixed = TRUE)
 )
 stopifnot(guardrail_manifest$summary$qc_flag_counts$LOW_COVERAGE_D4_UNRELIABLE >= 1L)
+
+# 10b. Verify --jobs 1 vs --jobs 4 LPT determinism (exact caller row order + identical values)
+lpt_jobs1_df <- fread(file.path(output_dir, "lpt_determinism_jobs1.tsv"))
+lpt_jobs4_df <- fread(file.path(output_dir, "lpt_determinism_jobs4.tsv"))
+lpt_jobs1_df[, elapsed_ms := NULL]
+lpt_jobs4_df[, elapsed_ms := NULL]
+stopifnot(identical(lpt_jobs1_df, lpt_jobs4_df), nrow(lpt_jobs1_df) == 10L)
 
 # 11. Real shared-mobile-element artifact (GCA_003243975.1 vs GCA_003244105.1) when genomes present
 real_ani_path <- file.path(output_dir, "real_mobile_artifact_ani.tsv")
@@ -1098,5 +1143,46 @@ cat(sprintf(
   sqlite_pairs, sqlite_runs, length(parsed_tree$tip.label)
 ))
 RSCRIPT
+
+Rscript - "${OUTPUT_DIR}/mock_scaling.tsv" <<'RSCRIPT'
+suppressPackageStartupMessages(library(data.table))
+mock_tsv_path <- commandArgs(trailingOnly = TRUE)[1]
+mock_sizes <- c(2L, 16L, 64L, 128L)
+mock_tracks <- c(
+  "microbacterium_prefiltered",
+  "microbacterium_unprefiltered",
+  "streptomyces_prefiltered",
+  "streptomyces_unprefiltered"
+)
+mock_grid <- CJ(track = mock_tracks, n_genomes = mock_sizes)
+mock_grid[, mean_genome_mb := ifelse(grepl("^micro", track), 3.5, 8.3)]
+mock_grid[, total_pairs := (n_genomes * (n_genomes - 1L)) %/% 2L]
+mock_grid[, ok_pairs := ifelse(grepl("_prefiltered$", track), pmax(1L, total_pairs %/% 5L), total_pairs)]
+mock_grid[, prefiltered_pairs := total_pairs - ok_pairs]
+mock_grid[, pass_rate_pct := 100.0 * ok_pairs / total_pairs]
+mock_grid[, wall_clock_sec := ifelse(grepl("^micro", track), 1.5, 5.0) * (n_genomes / 2)^ifelse(grepl("_prefiltered$", track), 1.3, 1.9)]
+mock_grid[, peak_rss_mb := 150.0 + n_genomes * 10.0]
+mock_grid[, cpu_pct := 1500.0]
+mock_grid[, fasta_qc_ms := n_genomes * 40.0]
+mock_grid[, skani_ms := n_genomes * 15.0]
+mock_grid[, makedb_ms := n_genomes * 6.0]
+mock_grid[, align_ms_sum := wall_clock_sec * 15000.0]
+mock_grid[, hsp_trim_ms_sum := align_ms_sum * 0.008]
+mock_grid[, bootstrap_ms_sum := 10.0]
+mock_grid[, sec_per_total_pair := wall_clock_sec / total_pairs]
+mock_grid[, sec_per_ok_pair := wall_clock_sec / ok_pairs]
+mock_grid[, rust_overhead_pct := 100.0 * (hsp_trim_ms_sum + bootstrap_ms_sum) / align_ms_sum]
+fwrite(mock_grid, mock_tsv_path, sep = "\t")
+RSCRIPT
+
+Rscript "${REPO_ROOT}/02_scripts/R/plot_scaling_benchmark.R" \
+  --input-tsv "${OUTPUT_DIR}/mock_scaling.tsv" \
+  --out-pdf "${OUTPUT_DIR}/mock_scaling.pdf" \
+  --out-png "${OUTPUT_DIR}/mock_scaling.png"
+
+if [[ ! -s "${OUTPUT_DIR}/mock_scaling.pdf" || ! -s "${OUTPUT_DIR}/mock_scaling.png" ]]; then
+  echo "FAIL: plot_scaling_benchmark.R smoke test failed to emit non-empty PDF/PNG" >&2
+  exit 1
+fi
 
 echo "=== SMOKE TEST SUITE SUCCEEDED ==="

@@ -415,6 +415,32 @@ fn build_prefiltered_row(
     }
 }
 
+/// Order uncached pair alignment tasks Longest-Processing-Time-first (LPT) so large genomes
+/// dispatch first across the worker pool and tail latency is minimized.
+fn sort_task_queue_lpt<LenLookup>(
+    task_queue: &mut [(String, String, String)],
+    genome_length_lookup: LenLookup,
+) where
+    LenLookup: Fn(&str) -> u64,
+{
+    task_queue.sort_by(|left_task, right_task| {
+        let left_first_len = genome_length_lookup(&left_task.1) as u128;
+        let left_second_len = genome_length_lookup(&left_task.2) as u128;
+        let left_sum_len = left_first_len + left_second_len;
+        let left_max_len = left_first_len.max(left_second_len);
+
+        let right_first_len = genome_length_lookup(&right_task.1) as u128;
+        let right_second_len = genome_length_lookup(&right_task.2) as u128;
+        let right_sum_len = right_first_len + right_second_len;
+        let right_max_len = right_first_len.max(right_second_len);
+
+        right_sum_len
+            .cmp(&left_sum_len)
+            .then_with(|| right_max_len.cmp(&left_max_len))
+            .then_with(|| left_task.0.cmp(&right_task.0))
+    });
+}
+
 fn evaluate_pairs(
     pair_specs: &[(PathBuf, PathBuf)],
     cache_directory: &Path,
@@ -573,36 +599,113 @@ fn evaluate_pairs(
             required_hashes.insert(first_hash.clone(), ());
             required_hashes.insert(second_hash.clone(), ());
         }
-        for genome_hash in required_hashes.keys() {
-            if let Some(indexed_entry) = hash_to_genome.get_mut(genome_hash) {
-                match alignment_backend {
-                    AlignmentBackend::Blast(blast_config) => {
-                        let staged_genome = ensure_staged_genome(
-                            &indexed_entry.quality_control,
-                            &blastdb_root,
-                            &blast_config.makeblastdb_binary,
-                        )?;
-                        indexed_entry.staged_genome = Some(staged_genome);
-                    }
-                    AlignmentBackend::Nucmer(_mummer_config) => {
-                        let staged_fasta = ensure_staged_canonical_fasta(
-                            &indexed_entry.quality_control,
-                            &canonical_fasta_root,
-                        )?;
-                        indexed_entry.staged_canonical_fasta = Some(staged_fasta);
-                    }
+        let required_hash_list: Vec<String> = required_hashes
+            .into_keys()
+            .filter(|genome_hash| hash_to_genome.contains_key(genome_hash))
+            .collect();
+
+        if !required_hash_list.is_empty() {
+            match alignment_backend {
+                AlignmentBackend::Blast(_) => {
+                    fs::create_dir_all(&blastdb_root).map_err(|io_error| {
+                        format!(
+                            "Failed creating BLASTDB staging dir {}: {}",
+                            blastdb_root.display(),
+                            io_error
+                        )
+                    })?;
+                }
+                AlignmentBackend::Nucmer(_) => {
+                    fs::create_dir_all(&canonical_fasta_root).map_err(|io_error| {
+                        format!(
+                            "Failed creating canonical FASTA staging dir {}: {}",
+                            canonical_fasta_root.display(),
+                            io_error
+                        )
+                    })?;
+                }
+            }
+
+            let staging_workers = worker_jobs.max(1).min(required_hash_list.len());
+            let next_stage_cursor = AtomicUsize::new(0);
+            let staged_outputs_mutex: Mutex<
+                Vec<(String, Option<StagedGenome>, Option<PathBuf>)>,
+            > = Mutex::new(Vec::with_capacity(required_hash_list.len()));
+            let staging_error_mutex: Mutex<Option<String>> = Mutex::new(None);
+
+            thread::scope(|thread_scope| {
+                for _staging_worker_index in 0..staging_workers {
+                    thread_scope.spawn(|| loop {
+                        if staging_error_mutex.lock().unwrap().is_some() {
+                            break;
+                        }
+                        let stage_index = next_stage_cursor.fetch_add(1, Ordering::Relaxed);
+                        if stage_index >= required_hash_list.len() {
+                            break;
+                        }
+                        let genome_hash = &required_hash_list[stage_index];
+                        let genome_qc = &hash_to_genome[genome_hash].quality_control;
+                        let stage_result = match alignment_backend {
+                            AlignmentBackend::Blast(blast_config) => ensure_staged_genome(
+                                genome_qc,
+                                &blastdb_root,
+                                &blast_config.makeblastdb_binary,
+                            )
+                            .map(|staged_genome| (Some(staged_genome), None)),
+                            AlignmentBackend::Nucmer(_mummer_config) => {
+                                ensure_staged_canonical_fasta(genome_qc, &canonical_fasta_root)
+                                    .map(|staged_fasta| (None, Some(staged_fasta)))
+                            }
+                        };
+
+                        match stage_result {
+                            Ok((staged_genome, staged_fasta)) => {
+                                staged_outputs_mutex.lock().unwrap().push((
+                                    genome_hash.clone(),
+                                    staged_genome,
+                                    staged_fasta,
+                                ));
+                            }
+                            Err(stage_error) => {
+                                let mut error_guard = staging_error_mutex.lock().unwrap();
+                                if error_guard.is_none() {
+                                    *error_guard = Some(stage_error);
+                                }
+                                break;
+                            }
+                        }
+                    });
+                }
+            });
+
+            if let Some(stage_error) = staging_error_mutex.into_inner().unwrap() {
+                return Err(stage_error);
+            }
+
+            for (genome_hash, staged_genome, staged_fasta) in
+                staged_outputs_mutex.into_inner().unwrap()
+            {
+                if let Some(indexed_entry) = hash_to_genome.get_mut(&genome_hash) {
+                    indexed_entry.staged_genome = staged_genome;
+                    indexed_entry.staged_canonical_fasta = staged_fasta;
                 }
             }
         }
         run_timings.makedb_milliseconds = staging_timer.elapsed().as_millis();
     }
 
-    let task_queue: Vec<(String, String, String)> = uncached_tasks
+    let mut task_queue: Vec<(String, String, String)> = uncached_tasks
         .into_iter()
         .map(|(pair_identifier, (first_hash, second_hash))| {
             (pair_identifier, first_hash, second_hash)
         })
         .collect();
+    sort_task_queue_lpt(&mut task_queue, |genome_hash| {
+        hash_to_genome
+            .get(genome_hash)
+            .map(|indexed_entry| indexed_entry.quality_control.total_length)
+            .unwrap_or(0)
+    });
 
     if !task_queue.is_empty() {
         let active_workers = worker_jobs.max(1).min(task_queue.len());
@@ -1527,5 +1630,81 @@ fn main() {
     if let Err(cli_error) = run_cli() {
         eprintln!("ERROR: {}", cli_error);
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sort_task_queue_lpt_ordering_and_tiebreakers() {
+        let mut genome_lengths: BTreeMap<String, u64> = BTreeMap::new();
+        genome_lengths.insert("g_9m".to_string(), 9_000_000);
+        genome_lengths.insert("g_8m".to_string(), 8_000_000);
+        genome_lengths.insert("g_6m".to_string(), 6_000_000);
+        genome_lengths.insert("g_4m".to_string(), 4_000_000);
+        genome_lengths.insert("g_3m".to_string(), 3_000_000);
+        genome_lengths.insert("g_5m".to_string(), 5_000_000);
+        genome_lengths.insert("g_2m".to_string(), 2_000_000);
+
+        let mut task_queue = vec![
+            (
+                "pair_small".to_string(),
+                "g_5m".to_string(),
+                "g_2m".to_string(),
+            ), // sum=7M, max=5M
+            (
+                "pair_balanced".to_string(),
+                "g_6m".to_string(),
+                "g_6m".to_string(),
+            ), // sum=12M, max=6M
+            (
+                "pair_gamma".to_string(),
+                "g_4m".to_string(),
+                "g_8m".to_string(),
+            ), // sum=12M, max=8M
+            (
+                "pair_skewed".to_string(),
+                "g_3m".to_string(),
+                "g_9m".to_string(),
+            ), // sum=12M, max=9M
+            (
+                "pair_alpha".to_string(),
+                "g_8m".to_string(),
+                "g_4m".to_string(),
+            ), // sum=12M, max=8M
+            (
+                "pair_beta".to_string(),
+                "g_4m".to_string(),
+                "g_8m".to_string(),
+            ), // sum=12M, max=8M
+            (
+                "pair_largest".to_string(),
+                "g_8m".to_string(),
+                "g_9m".to_string(),
+            ), // sum=17M, max=9M
+        ];
+
+        sort_task_queue_lpt(&mut task_queue, |genome_hash| {
+            *genome_lengths.get(genome_hash).unwrap_or(&0)
+        });
+
+        let ordered_ids: Vec<&str> = task_queue
+            .iter()
+            .map(|task_entry| task_entry.0.as_str())
+            .collect();
+        assert_eq!(
+            ordered_ids,
+            vec![
+                "pair_largest",
+                "pair_skewed",
+                "pair_alpha",
+                "pair_beta",
+                "pair_gamma",
+                "pair_balanced",
+                "pair_small",
+            ]
+        );
     }
 }

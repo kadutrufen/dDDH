@@ -166,9 +166,10 @@ pub fn ensure_staged_genome(
     }
 
     let sequence_id = TEMP_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let hash_prefix = &genome_qc.genome_sha256[..12.min(genome_qc.genome_sha256.len())];
     let temp_directory = blastdb_root.join(format!(
         ".tmp.{}.{}_{}",
-        &genome_qc.genome_sha256[..12],
+        hash_prefix,
         std::process::id(),
         sequence_id
     ));
@@ -216,7 +217,7 @@ pub fn ensure_staged_genome(
 
     if let Err(rename_error) = fs::rename(&temp_directory, &target_directory) {
         let _remove_result = fs::remove_dir_all(&temp_directory);
-        if !ready_marker_path.is_file() {
+        if !ready_marker_path.is_file() || !staged_fasta_path.is_file() {
             return Err(format!(
                 "Failed committing staged BLASTDB {} -> {}: {}",
                 temp_directory.display(),
@@ -255,9 +256,10 @@ pub fn ensure_staged_canonical_fasta(
     }
 
     let sequence_id = TEMP_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let hash_prefix = &genome_qc.genome_sha256[..12.min(genome_qc.genome_sha256.len())];
     let temp_directory = fasta_staging_root.join(format!(
         ".tmp.{}.{}_{}",
-        &genome_qc.genome_sha256[..12],
+        hash_prefix,
         std::process::id(),
         sequence_id
     ));
@@ -574,5 +576,184 @@ mod tests {
             baseline_config.alignment_parameter_hash(),
             alt_word_config.alignment_parameter_hash()
         );
+    }
+
+    struct ScopedTestDirectory {
+        directory_path: PathBuf,
+    }
+
+    impl ScopedTestDirectory {
+        fn new(prefix_label: &str) -> Self {
+            let sequence_id = TEMP_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let directory_path = env::temp_dir().join(format!(
+                "{}_{}_{}",
+                prefix_label,
+                std::process::id(),
+                sequence_id
+            ));
+            if directory_path.exists() {
+                let _remove_result = fs::remove_dir_all(&directory_path);
+            }
+            fs::create_dir_all(&directory_path).unwrap();
+            Self { directory_path }
+        }
+    }
+
+    impl Drop for ScopedTestDirectory {
+        fn drop(&mut self) {
+            let _remove_result = fs::remove_dir_all(&self.directory_path);
+        }
+    }
+
+    fn build_synthetic_test_genomes(
+        temp_directory: &Path,
+        genome_count: usize,
+    ) -> Vec<GenomeQualityControl> {
+        let mut genome_qcs = Vec::with_capacity(genome_count);
+        for genome_index in 0..genome_count {
+            let fasta_path = temp_directory.join(format!("genome_{}.fna", genome_index));
+            let base_cycle = match genome_index % 4 {
+                0 => "ACGTACGTACGTACGT",
+                1 => "GCTAGCTAGCTAGCTA",
+                2 => "TTAAGGCCTTAAGGCC",
+                _ => "CCGGCCGGTTAATTAA",
+            };
+            let fasta_content = format!(
+                ">contig_0 {}\n{}{}{}\n",
+                genome_index, base_cycle, base_cycle, genome_index
+            );
+            let sanitized_content = if genome_index == 0 {
+                ">contig_0\nACGTACGTACGTACGTACGTACGT\n".to_string()
+            } else if genome_index == 1 {
+                ">contig_1\nTGCATGCATGCATGCATGCATGCA\n".to_string()
+            } else if genome_index == 2 {
+                ">contig_2\nGGGGCCCCAAAATTTTGGGGCCCC\n".to_string()
+            } else if genome_index == 3 {
+                ">contig_3\nAAAACCCCGGGGTTTTAAAACCCC\n".to_string()
+            } else {
+                let mut dynamic_seq = String::from(">contig_extra\n");
+                for repeat_index in 0..(genome_index + 4) {
+                    if repeat_index % 2 == 0 {
+                        dynamic_seq.push_str("ACGT");
+                    } else {
+                        dynamic_seq.push_str("TGCA");
+                    }
+                }
+                dynamic_seq.push('\n');
+                dynamic_seq
+            };
+            let _unused = fasta_content;
+            fs::write(&fasta_path, sanitized_content).unwrap();
+            let parsed_qc = crate::fasta_parser::parse_fasta_qc(&fasta_path).unwrap();
+            genome_qcs.push(parsed_qc);
+        }
+        genome_qcs
+    }
+
+    #[test]
+    fn test_concurrent_same_pid_canonical_fasta_staging() {
+        let test_guard = ScopedTestDirectory::new("dddh_test_concurrent_canonical");
+        let staging_root = test_guard.directory_path.join("canonical_fasta");
+        let genome_qcs = build_synthetic_test_genomes(&test_guard.directory_path, 5);
+
+        let shared_genome = &genome_qcs[0];
+        let mut staging_results: Vec<Result<PathBuf, String>> = Vec::new();
+        let results_mutex = std::sync::Mutex::new(&mut staging_results);
+
+        std::thread::scope(|thread_scope| {
+            for worker_index in 0..8usize {
+                let target_genome = if worker_index < 4 {
+                    shared_genome
+                } else {
+                    &genome_qcs[worker_index - 3]
+                };
+                let staging_root_ref = &staging_root;
+                let results_mutex_ref = &results_mutex;
+                thread_scope.spawn(move || {
+                    let stage_outcome =
+                        ensure_staged_canonical_fasta(target_genome, staging_root_ref);
+                    results_mutex_ref.lock().unwrap().push(stage_outcome);
+                });
+            }
+        });
+
+        assert_eq!(staging_results.len(), 8);
+        for stage_outcome in staging_results {
+            let staged_path = stage_outcome.unwrap();
+            assert!(staged_path.is_file());
+        }
+
+        for genome_qc in &genome_qcs {
+            let genome_dir = staging_root.join(&genome_qc.genome_sha256);
+            assert!(genome_dir.join(".ready").is_file());
+            assert!(genome_dir.join("genome.fna").is_file());
+        }
+
+        let leftover_tmp_count = fs::read_dir(&staging_root)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".tmp."))
+            .count();
+        assert_eq!(leftover_tmp_count, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_concurrent_same_pid_blastdb_staging() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let test_guard = ScopedTestDirectory::new("dddh_test_concurrent_blastdb");
+        let blastdb_root = test_guard.directory_path.join("blastdb");
+        let genome_qcs = build_synthetic_test_genomes(&test_guard.directory_path, 5);
+
+        let mock_makeblastdb_path = test_guard.directory_path.join("mock_makeblastdb.sh");
+        let mock_script = "#!/bin/sh\nset -eu\nout_prefix=\"\"\nin_fasta=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -in) in_fasta=\"$2\"; shift 2 ;;\n    -out) out_prefix=\"$2\"; shift 2 ;;\n    *) shift ;;\n  esac\ndone\ntest -f \"${in_fasta}\"\nprintf \"nhr\" > \"${out_prefix}.nhr\"\nprintf \"nin\" > \"${out_prefix}.nin\"\nprintf \"nsq\" > \"${out_prefix}.nsq\"\n";
+        fs::write(&mock_makeblastdb_path, mock_script).unwrap();
+        let mut script_perms = fs::metadata(&mock_makeblastdb_path).unwrap().permissions();
+        script_perms.set_mode(0o755);
+        fs::set_permissions(&mock_makeblastdb_path, script_perms).unwrap();
+
+        let shared_genome = &genome_qcs[0];
+        let mut staging_results: Vec<Result<StagedGenome, String>> = Vec::new();
+        let results_mutex = std::sync::Mutex::new(&mut staging_results);
+
+        std::thread::scope(|thread_scope| {
+            for worker_index in 0..8usize {
+                let target_genome = if worker_index < 4 {
+                    shared_genome
+                } else {
+                    &genome_qcs[worker_index - 3]
+                };
+                let blastdb_root_ref = &blastdb_root;
+                let mock_bin_ref = &mock_makeblastdb_path;
+                let results_mutex_ref = &results_mutex;
+                thread_scope.spawn(move || {
+                    let stage_outcome =
+                        ensure_staged_genome(target_genome, blastdb_root_ref, mock_bin_ref);
+                    results_mutex_ref.lock().unwrap().push(stage_outcome);
+                });
+            }
+        });
+
+        assert_eq!(staging_results.len(), 8);
+        for stage_outcome in staging_results {
+            let staged_genome = stage_outcome.unwrap();
+            assert!(staged_genome.fasta_path.is_file());
+            assert!(staged_genome.blastdb_prefix.with_extension("nsq").is_file());
+        }
+
+        for genome_qc in &genome_qcs {
+            let genome_dir = blastdb_root.join(&genome_qc.genome_sha256);
+            assert!(genome_dir.join(".ready").is_file());
+            assert!(genome_dir.join("genome.fna").is_file());
+            assert!(genome_dir.join("blastdb.nsq").is_file());
+        }
+
+        let leftover_tmp_count = fs::read_dir(&blastdb_root)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".tmp."))
+            .count();
+        assert_eq!(leftover_tmp_count, 0);
     }
 }

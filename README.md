@@ -179,6 +179,52 @@ Additional verified runtime metrics:
 - **Pure-Rust HSP Bootstrapping (`--bootstrap 100`):** Added **6 ms** summed bootstrap CPU time across all 48 pairs (`30,358 ms` vs `32,604 ms` wall clock with `--word-size 38`); `48/48` point estimates fell inside their 95% empirical intervals (`d4_boot_sd` median `0.000738`, max `0.064954`).
 - **50-Batch Concurrent Shared-Cache Stress Test (`02_scripts/tests/stress_test_50_batches.sh`):** Executed 50 overlapping 4-pair batches (**200** total pair evaluations spanning **55** unique pairs from **12** genomes, `maxForks = 20`, `--word-size 38 --bootstrap 100`) in **22.402 s** wall clock (`527,048 KB` Nextflow Peak RSS), achieving a `44%` (`88/200`) cache-hit rate across overlapping waves with **0** corrupted JSONs (`55/55` valid), **0** incomplete BLASTDB dirs (`12/12` `.ready`), **0** leftover `.tmp.*` files, **0.0** spread across duplicate evaluations, and **50/50** SQLite run records synced cleanly.
 
+### All-vs-All Genome Scaling (`N = 2 -> 128`, 4 Tracks, `--preset ggdc3 --jobs 18 --threads-per-blast 1 --no-cache`)
+
+Evaluated across nested `2 -> 4 -> 8 -> 16 -> 32 -> 64 -> 128` ladders (`1` to `8,128` unordered pairs, `--calibrate --ani --bootstrap 100`, pure `std::thread::scope` parallel `makeblastdb` staging + Longest-Processing-Time-first pair dispatch) via [`02_scripts/tests/benchmark_genome_scaling.sh`](02_scripts/tests/benchmark_genome_scaling.sh):
+- **Cohort Ladders:**
+  - *Microbacterium* (`~3.5 Mb`, mean `3.46 Mb` at `N = 128`, GC `69.2%`): 128 unique `genome_sha256` assemblies drawn from the 173 `.fna` cohort, seeded with `microbacterium_fma12` and its closest neighbors (`8.23%` pass rate at `N = 128` under `--prefilter-ani 80.0 --prefilter-af 5.0`).
+  - *Streptomyces* (`~8.3–8.5 Mb` high-GC, mean `8.32 Mb` / GC `69.3%` at `N = 128`): auditing 180 clade candidates (`89` `.fasta` + `91` `.fa`) yielded **106** distinct *Streptomyces* assemblies (`74` duplicate `.fa` re-exports removed), keeping `N = 2..64` (`100%` through `N = 64`, `8.44–8.62 Mb`) purely *Streptomyces* and supplementing only slots `107..128` with the largest distinct `>=6 Mb` Actinobacteria (`6` assemblies including `10.10 Mb` *Streptacidiphilus*) and `16` largest remaining `>=6 Mb` genomes (`17.96%` pass rate at `N = 128` under `--prefilter-ani 85.0 --prefilter-af 5.0`).
+
+| Track | $N$ | Pairs (`OK` / Total) | Wall (s) | Peak RSS (MB) | `skani` (ms) | `makedb` (ms) | Rust Overhead (%) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `microbacterium_prefiltered` | 2 | 1 / 1 | 3.25 | 154.5 | 21 | 74 | 0.440% |
+| `microbacterium_prefiltered` | 4 | 6 / 6 | 4.09 | 154.8 | 26 | 77 | 0.557% |
+| `microbacterium_prefiltered` | 8 | 28 / 28 | 9.13 | 161.5 | 40 | 77 | 0.595% |
+| `microbacterium_prefiltered` | 16 | 47 / 120 | 12.38 | 161.7 | 66 | 100 | 0.680% |
+| `microbacterium_prefiltered` | 32 | 61 / 496 | 19.33 | 258.9 | 162 | 144 | 0.729% |
+| `microbacterium_prefiltered` | 64 | 148 / 2,016 | 37.43 | 485.5 | 404 | 285 | 0.733% |
+| `microbacterium_prefiltered` | 128 | 669 / 8,128 | 162.13 | 930.9 | 1,265 | 510 | 0.853% |
+| `microbacterium_unprefiltered` | 2 | 1 / 1 | 3.31 | 154.1 | 23 | 101 | 0.437% |
+| `microbacterium_unprefiltered` | 4 | 6 / 6 | 4.05 | 154.9 | 26 | 84 | 0.545% |
+| `microbacterium_unprefiltered` | 8 | 28 / 28 | 9.40 | 161.5 | 48 | 72 | 0.569% |
+| `microbacterium_unprefiltered` | 16 | 120 / 120 | 21.68 | 161.8 | 67 | 79 | 0.561% |
+| `microbacterium_unprefiltered` | 32 | 496 / 496 | 81.77 | 261.0 | 162 | 162 | 0.519% |
+| `microbacterium_unprefiltered` | 64 | 2,016 / 2,016 | 298.68 | 488.5 | 398 | 286 | 0.525% |
+| `microbacterium_unprefiltered` | 128 | 8,128 / 8,128 | 1,223.49 | 944.1 | 1,252 | 637 | 0.608% |
+| `streptomyces_prefiltered` | 2 | 1 / 1 | 12.12 | 158.6 | 56 | 92 | 0.223% |
+| `streptomyces_prefiltered` | 4 | 6 / 6 | 12.66 | 196.6 | 68 | 93 | 0.307% |
+| `streptomyces_prefiltered` | 8 | 12 / 28 | 15.83 | 197.2 | 102 | 96 | 0.308% |
+| `streptomyces_prefiltered` | 16 | 45 / 120 | 37.48 | 333.9 | 185 | 108 | 0.696% |
+| `streptomyces_prefiltered` | 32 | 147 / 496 | 139.38 | 754.4 | 560 | 205 | 0.740% |
+| `streptomyces_prefiltered` | 64 | 423 / 2,016 | 426.28 | 1,138.4 | 1,455 | 399 | 0.728% |
+| `streptomyces_prefiltered` | 128 | 1,460 / 8,128 | 1,437.45 | 2,208.5 | 4,036 | 720 | 0.848% |
+| `streptomyces_unprefiltered` | 2 | 1 / 1 | 12.11 | 158.1 | 58 | 96 | 0.223% |
+| `streptomyces_unprefiltered` | 4 | 6 / 6 | 12.90 | 196.4 | 65 | 92 | 0.309% |
+| `streptomyces_unprefiltered` | 8 | 28 / 28 | 22.48 | 197.5 | 95 | 111 | 0.526% |
+| `streptomyces_unprefiltered` | 16 | 120 / 120 | 77.01 | 334.5 | 190 | 112 | 0.864% |
+| `streptomyces_unprefiltered` | 32 | 496 / 496 | 301.72 | 754.0 | 496 | 198 | 1.105% |
+| `streptomyces_unprefiltered` | 64 | 2,016 / 2,016 | 1,209.31 | 1,140.9 | 1,506 | 429 | 1.202% |
+| `streptomyces_unprefiltered` | 128 | 8,128 / 8,128 | 3,954.98 | 2,222.7 | 4,668 | 801 | 1.067% |
+
+- **Empirical Power-Law Exponents ($T \propto N^\alpha$ over $N \ge 16$):**
+  - `microbacterium_prefiltered`: $\alpha = 1.21$ ($R^2 = 0.927$); `microbacterium_unprefiltered`: $\alpha = 1.93$ ($R^2 = 1.000$) — **`7.55x`** prefilter speedup at $N = 128$ (`162.13 s` vs `1,223.49 s`).
+  - `streptomyces_prefiltered`: $\alpha = 1.74$ ($R^2 = 0.999$); `streptomyces_unprefiltered`: $\alpha = 1.91$ ($R^2 = 0.999$) — **`2.75x`** prefilter speedup at $N = 128$ (`1,437.45 s` vs `3,954.98 s`).
+- **Parallel `makeblastdb` Staging Speedup (`microbacterium_prefiltered`, `--no-cache`, `--jobs 1` vs `18`):**
+  - $N = 64$ (`57` staged genomes): `makedb_ms` dropped from `4,268 ms` to `285 ms` (**`14.98x`** staging speedup; `9.87x` total wall speedup `369.34 s -> 37.43 s`).
+  - $N = 128$ (`117` staged genomes): `makedb_ms` dropped from `7,943 ms` to `510 ms` (**`15.58x`** staging speedup; `9.90x` total wall speedup `1,604.30 s -> 162.13 s`).
+- **Visualization:** [`02_scripts/R/plot_scaling_benchmark.R`](02_scripts/R/plot_scaling_benchmark.R) renders the 3-panel publication figure (`genome_scaling_figure.{pdf,png}`): log-log wall-clock scaling + $O(N^2)$ reference, wall-equivalent phase share, and bounded Peak RSS (`<= 2,222.7 MB` through 8,128 pairs).
+
 ---
 
 ## Repository Layout & Release Verification
@@ -187,11 +233,11 @@ Additional verified runtime metrics:
 | :--- | :--- |
 | [`02_scripts/cli/dddh`](02_scripts/cli/dddh) | Unified `$PREFIX`-aware CLI wrapper orchestrating Rust core + native `--calibrate` + optional R helpers |
 | [`02_scripts/core_rust/`](02_scripts/core_rust/Cargo.toml) | Pure-`std` Rust core (`blast_aligner`, `mummer_aligner`, `hsp_trimming`, `skani_prefilter`, `calibration`, `pair_cache`, `output_manifest`) + embedded `GGDC3_VALIDATED_N56` asset |
-| [`02_scripts/R/`](02_scripts/R/) | Optional R scripts for SQLite/Parquet sync, GGDC submission bundling/ingestion/Pareto scoring, custom `.rds` GLM fit/predict, and FastME trees |
+| [`02_scripts/R/`](02_scripts/R/) | Optional R scripts for SQLite/Parquet sync, GGDC submission bundling/ingestion/Pareto scoring, custom `.rds` GLM fit/predict, FastME trees, and scaling figure plotting (`plot_scaling_benchmark.R`) |
 | [`02_scripts/R/models/ggdc3_calibrated_n56.rds`](02_scripts/R/models/ggdc3_calibrated_n56.rds) | Validated `n = 56` GGDC 3.0 log-distance GLM + Model C.I. variance envelope bundle (+ [`ggdc3_calibrated_n56.json`](02_scripts/R/models/ggdc3_calibrated_n56.json) embedded into Rust core) |
 | [`05_admin/bioconda/`](05_admin/bioconda/meta.yaml) | Ultra-lean Bioconda recipe (`blast >=2.12` + `skani >=0.3` runtime only; zero R runtime dependency) |
 | [`02_scripts/workflows/`](02_scripts/workflows/dddh_pipeline.nf) | Nextflow DSL2 pipeline (`local` and `pbs_metacentrum` profiles) |
-| [`02_scripts/tests/`](02_scripts/tests/run_tests.sh) | Strict integration suite (`run_tests.sh --strict-env`), parameter sweep, and 50-batch stress test |
+| [`02_scripts/tests/`](02_scripts/tests/run_tests.sh) | Strict integration suite (`run_tests.sh --strict-env`), parameter sweep, 50-batch stress test, and `2 -> 128` genome scaling benchmark (`benchmark_genome_scaling.sh`) |
 | [`03_docs/SPEC.md`](03_docs/SPEC.md) | Mathematical specification, trimming rules, cache layout, and QC guardrail definitions |
 | [`03_docs/DECISIONS.md`](03_docs/DECISIONS.md) | Architectural decision register and empirical trade-off ledger |
 | [`05_admin/verify_and_push.sh`](05_admin/verify_and_push.sh) | Fail-closed 6-gate release & push verifier (see [`05_admin/README_RELEASE_GATE.md`](05_admin/README_RELEASE_GATE.md)) |
