@@ -1185,4 +1185,105 @@ if [[ ! -s "${OUTPUT_DIR}/mock_scaling.pdf" || ! -s "${OUTPUT_DIR}/mock_scaling.
   exit 1
 fi
 
+echo "[10b/10] Testing evaluate_external_holdout.R out-of-sample scorer & leakage guard..."
+MOCK_HOLDOUT_DIR="${OUTPUT_DIR}/mock_holdout_eval"
+MOCK_HOLDOUT_CSVS="${MOCK_HOLDOUT_DIR}/ggdc_csvs"
+MOCK_HOLDOUT_RESULTS="${MOCK_HOLDOUT_DIR}/eval_out"
+mkdir -p "${MOCK_HOLDOUT_CSVS}" "${MOCK_HOLDOUT_RESULTS}"
+
+MOCK_HOLDOUT_MANIFEST="${MOCK_HOLDOUT_DIR}/holdout_manifest.tsv"
+MOCK_TRAIN_DISJOINT="${MOCK_HOLDOUT_DIR}/train_disjoint.tsv"
+MOCK_TRAIN_OVERLAP="${MOCK_HOLDOUT_DIR}/train_overlap.tsv"
+MOCK_HOLDOUT_LOCAL="${MOCK_HOLDOUT_DIR}/holdout_local.tsv"
+
+Rscript - "${MOCK_HOLDOUT_MANIFEST}" "${MOCK_TRAIN_DISJOINT}" "${MOCK_TRAIN_OVERLAP}" "${MOCK_HOLDOUT_LOCAL}" "${MOCK_HOLDOUT_CSVS}/mock_holdout_ggdc.csv" <<'RSCRIPT'
+suppressPackageStartupMessages(library(data.table))
+cli_args <- commandArgs(trailingOnly = TRUE)
+
+holdout_manifest_dt <- data.table(
+  fasta_a = c("01_data/mock/hub_ext.fna", "01_data/mock/hub_ext.fna", "01_data/mock/hub_ext.fna"),
+  fasta_b = c("01_data/mock/ref_low.fna", "01_data/mock/ref_mid.fna", "01_data/mock/ref_high.fna"),
+  hub_id = c("mock_hub_01", "mock_hub_01", "mock_hub_01"),
+  stratum = c("S3_intragenus_distinct", "S2_species_boundary", "S1_upper_consortia")
+)
+fwrite(holdout_manifest_dt, cli_args[1], sep = "\t")
+
+fwrite(data.table(
+  fasta_a = "01_data/mock/train_only_a.fna",
+  fasta_b = "01_data/mock/train_only_b.fna",
+  stratum = "S2_species_boundary"
+), cli_args[2], sep = "\t")
+
+fwrite(data.table(
+  fasta_a = "01_data/mock/hub_ext.fna",
+  fasta_b = "01_data/mock/ref_mid.fna",
+  stratum = "S2_species_boundary"
+), cli_args[3], sep = "\t")
+
+local_pred_dt <- data.table(
+  query_label = c("hub_ext", "hub_ext", "hub_ext"),
+  ref_label = c("ref_low", "ref_mid", "ref_high"),
+  d0 = c(0.4100, 0.1650, 0.0550),
+  d4 = c(0.1450, 0.0338, 0.0110),
+  d6 = c(0.4600, 0.2100, 0.0680),
+  dddh_f1_pct = c(37.5, 73.1, 93.8),
+  dddh_f1_ci_low = c(34.1, 69.2, 91.5),
+  dddh_f1_ci_high = c(40.9, 76.7, 95.6),
+  prob_dddh_ge_70_f1 = c(1.2, 78.4, 99.8),
+  dddh_f2_pct = c(29.8, 71.4, 90.6),
+  dddh_f2_ci_low = c(27.2, 68.4, 88.2),
+  dddh_f2_ci_high = c(32.5, 74.3, 92.7),
+  prob_dddh_ge_70_f2 = c(0.1, 82.1, 99.9),
+  dddh_f3_pct = c(35.0, 72.5, 93.1),
+  dddh_f3_ci_low = c(32.0, 69.1, 90.9),
+  dddh_f3_ci_high = c(38.1, 75.6, 94.9),
+  prob_dddh_ge_70_f3 = c(0.4, 79.5, 99.7),
+  calibration_status = c("GGDC3_VALIDATED_N56", "GGDC3_VALIDATED_N56", "GGDC3_VALIDATED_N56")
+)
+fwrite(local_pred_dt, cli_args[4], sep = "\t")
+
+grouped_header <- ",,Formula 1,,,,Formula 2,,,,Formula 3,,,,G+C difference"
+sub_header <- "Query genome,Reference genome,DDH,Model C.I.,Distance,Prob. DDH >= 70%,DDH,Model C.I.,Distance,Prob. DDH >= 70%,DDH,Model C.I.,Distance,Prob. DDH >= 70%,"
+csv_lines <- c(
+  "hub_ext.fna,ref_low.fna,37.8,[34.4 - 41.2%],0.4120,1.50,29.5,[27.0 - 32.1%],0.1460,0.08,35.4,[32.4 - 38.5%],0.4630,0.35,0.22",
+  "hub_ext.fna,ref_mid.fna,73.5,[69.6 - 77.1%],0.1640,80.10,71.2,[68.2 - 74.1%],0.0340,81.40,72.8,[69.4 - 75.9%],0.2090,80.20,0.11",
+  "hub_ext.fna,ref_high.fna,94.0,[91.7 - 95.8%],0.0545,99.90,90.8,[88.4 - 92.9%],0.0109,99.95,93.4,[91.2 - 95.2%],0.0675,99.80,0.05"
+)
+writeLines(c(grouped_header, sub_header, csv_lines), cli_args[5])
+RSCRIPT
+
+Rscript "${REPO_ROOT}/02_scripts/R/evaluate_external_holdout.R" \
+  --ggdc-csv-dir "${MOCK_HOLDOUT_CSVS}" \
+  --manifest-in "${MOCK_HOLDOUT_MANIFEST}" \
+  --local-tsv "${MOCK_HOLDOUT_LOCAL}" \
+  --train-manifest "${MOCK_TRAIN_DISJOINT}" \
+  --out-dir "${MOCK_HOLDOUT_RESULTS}"
+
+Rscript - "${MOCK_HOLDOUT_RESULTS}/holdout_evaluation_summary.json" "${MOCK_HOLDOUT_RESULTS}/holdout_evaluation_report.md" <<'RSCRIPT'
+suppressPackageStartupMessages(library(jsonlite))
+cli_args <- commandArgs(trailingOnly = TRUE)
+summary_obj <- fromJSON(cli_args[1])
+stopifnot(
+  file.exists(cli_args[2]),
+  summary_obj$training_overlap_pairs == 0L,
+  summary_obj$isolate_overlap_pairs == 0L,
+  isFALSE(summary_obj$refit_performed),
+  summary_obj$matched_pairs == 3L,
+  summary_obj$species_boundary_60_to_80_pairs == 1L,
+  summary_obj$overall$cutoff_70$concordance == 1.0,
+  summary_obj$overall$model_ci$f2$empirical_coverage_pct == 100.0
+)
+RSCRIPT
+
+if Rscript "${REPO_ROOT}/02_scripts/R/evaluate_external_holdout.R" \
+  --ggdc-csv-dir "${MOCK_HOLDOUT_CSVS}" \
+  --manifest-in "${MOCK_HOLDOUT_MANIFEST}" \
+  --local-tsv "${MOCK_HOLDOUT_LOCAL}" \
+  --train-manifest "${MOCK_TRAIN_OVERLAP}" \
+  --out-dir "${MOCK_HOLDOUT_DIR}/eval_leak_check" >/dev/null 2>&1; then
+  echo "FAIL: evaluate_external_holdout.R should reject overlapping training manifest pairs" >&2
+  exit 1
+fi
+echo "      evaluate_external_holdout.R verified: 0 training overlap, zero refit, leakage guard active"
+
 echo "=== SMOKE TEST SUITE SUCCEEDED ==="

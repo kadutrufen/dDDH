@@ -129,6 +129,23 @@ nextflow run 02_scripts/workflows/dddh_pipeline.nf \
   --bootstrap 100 \
   --calibrate true \
   --build_tree true
+
+# 7. MetaCentrum PBS Pro cluster smoke verification (uses $SCRATCHDIR cache + native --profile local mode)
+bash 05_admin/test_metacentrum_pbs.sh --profile pbs_metacentrum
+```
+
+### Independent External Out-of-Sample Holdout Panel & Zero-Refit Scorer
+
+To evaluate the frozen `GGDC3_VALIDATED_N56` model strictly out-of-sample across unseen pairs, `60%–80%` species-boundary density, and GC extremes (`0` overlap with `milestone2_n56_manifest.tsv` by stem or normalized isolate key):
+- **Pre-registered manifest & frozen predictions:** [`01_data/ggdc_benchmark/holdout_external_manifest.tsv`](01_data/ggdc_benchmark/holdout_external_manifest.tsv) (**35** unseen pairs across **40** unique genomes in **5** minimal GGDC 3.0 star-hub folders under `04_results/ggdc_holdout_bundles/`) and [`01_data/ggdc_benchmark/holdout_external_local_predictions.tsv`](01_data/ggdc_benchmark/holdout_external_local_predictions.tsv).
+- **Coverage:** **4 distinct genera** (*Streptomyces* [17], *Pseudarthrobacter* [9], *Microbacterium* [5], *Clostridium* [4]), GC `30.88%–71.47%`, ANI `81.76%–99.99%`, `0` QC warning flags (`qc_flags == "NONE"` across all 35 pairs), **11** pairs inside `[60%, 80%]` predicted F2 dDDH (including `P5369 <-> P12468` at `71.46%` and `P13533 <-> GCF_050156205.1` at `67.38%`), plus **2** subspecies controls `> 80%` (`87.44%`, `99.88%`).
+- **Out-of-sample scoring after GGDC 3.0 upload:** Drop returned holdout CSVs into `04_results/ggdc_holdout_results/` and run:
+```bash
+Rscript 02_scripts/R/evaluate_external_holdout.R \
+  --ggdc-csv-dir 04_results/ggdc_holdout_results \
+  --manifest-in 01_data/ggdc_benchmark/holdout_external_manifest.tsv \
+  --local-tsv 01_data/ggdc_benchmark/holdout_external_local_predictions.tsv \
+  --out-dir 04_results/ggdc_holdout_evaluation
 ```
 
 ### GGDC 3.0 Benchmark & Calibration Bridge (Milestone 2 `n = 56`)
@@ -224,6 +241,14 @@ Evaluated across nested `2 -> 4 -> 8 -> 16 -> 32 -> 64 -> 128` ladders (`1` to `
   - $N = 64$ (`57` staged genomes): `makedb_ms` dropped from `4,268 ms` to `285 ms` (**`14.98x`** staging speedup; `9.87x` total wall speedup `369.34 s -> 37.43 s`).
   - $N = 128$ (`117` staged genomes): `makedb_ms` dropped from `7,943 ms` to `510 ms` (**`15.58x`** staging speedup; `9.90x` total wall speedup `1,604.30 s -> 162.13 s`).
 - **Visualization:** [`02_scripts/R/plot_scaling_benchmark.R`](02_scripts/R/plot_scaling_benchmark.R) renders the 3-panel publication figure (`genome_scaling_figure.{pdf,png}`): log-log wall-clock scaling + $O(N^2)$ reference, wall-equivalent phase share, and bounded Peak RSS (`<= 2,222.7 MB` through 8,128 pairs).
+- **Zero-Retention Streaming FASTA QC & On-Demand Staging (Peak RSS Before vs. After):** Refactoring `GenomeQualityControl` to drop retained contig byte buffers and stream canonical FASTAs on demand (`stage_canonical_fasta_from_source`) eliminates linear $O(N)$ parent RAM growth (`--jobs 18 --threads-per-blast 1 --no-cache`, identical `ok_pairs` counts verified):
+
+| Track | $N$ | `ok_pairs` (Before / After) | Peak RSS Before (MB) | Peak RSS After (MB) | RSS Reduction | Wall Before (s) | Wall After (s) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `microbacterium_prefiltered` | 64 | 148 / 148 | 485.51 | 161.93 | **-66.65%** (-323.58 MB) | 37.43 | 34.33 |
+| `microbacterium_prefiltered` | 128 | 669 / 669 | 930.88 | 280.51 | **-69.87%** (-650.37 MB) | 162.13 | 155.58 |
+| `streptomyces_prefiltered` | 64 | 423 / 423 | 1,138.41 | 811.70 | **-28.70%** (-326.71 MB) | 426.28 | 437.46 |
+| `streptomyces_prefiltered` | 128 | 1,460 / 1,460 | 2,208.47 | 849.71 | **-61.53%** (-1,358.76 MB) | 1,437.45 | 1,451.77 |
 
 ---
 
@@ -233,9 +258,10 @@ Evaluated across nested `2 -> 4 -> 8 -> 16 -> 32 -> 64 -> 128` ladders (`1` to `
 | :--- | :--- |
 | [`02_scripts/cli/dddh`](02_scripts/cli/dddh) | Unified `$PREFIX`-aware CLI wrapper orchestrating Rust core + native `--calibrate` + optional R helpers |
 | [`02_scripts/core_rust/`](02_scripts/core_rust/Cargo.toml) | Pure-`std` Rust core (`blast_aligner`, `mummer_aligner`, `hsp_trimming`, `skani_prefilter`, `calibration`, `pair_cache`, `output_manifest`) + embedded `GGDC3_VALIDATED_N56` asset |
-| [`02_scripts/R/`](02_scripts/R/) | Optional R scripts for SQLite/Parquet sync, GGDC submission bundling/ingestion/Pareto scoring, custom `.rds` GLM fit/predict, FastME trees, and scaling figure plotting (`plot_scaling_benchmark.R`) |
+| [`02_scripts/R/`](02_scripts/R/) | Optional R scripts for SQLite/Parquet sync, GGDC submission bundling/ingestion/Pareto scoring, external holdout curation/out-of-sample scoring (`select_external_holdout.R`, `evaluate_external_holdout.R`), custom `.rds` GLM fit/predict, FastME trees, and scaling figure plotting (`plot_scaling_benchmark.R`) |
 | [`02_scripts/R/models/ggdc3_calibrated_n56.rds`](02_scripts/R/models/ggdc3_calibrated_n56.rds) | Validated `n = 56` GGDC 3.0 log-distance GLM + Model C.I. variance envelope bundle (+ [`ggdc3_calibrated_n56.json`](02_scripts/R/models/ggdc3_calibrated_n56.json) embedded into Rust core) |
 | [`05_admin/bioconda/`](05_admin/bioconda/meta.yaml) | Ultra-lean Bioconda recipe (`blast >=2.12` + `skani >=0.3` runtime only; zero R runtime dependency) |
+| [`05_admin/test_metacentrum_pbs.sh`](05_admin/test_metacentrum_pbs.sh) | End-to-end MetaCentrum PBS Pro (`-profile pbs_metacentrum`) & local smoke verifier for Nextflow DSL2 + `$SCRATCHDIR` caching |
 | [`02_scripts/workflows/`](02_scripts/workflows/dddh_pipeline.nf) | Nextflow DSL2 pipeline (`local` and `pbs_metacentrum` profiles) |
 | [`02_scripts/tests/`](02_scripts/tests/run_tests.sh) | Strict integration suite (`run_tests.sh --strict-env`), parameter sweep, 50-batch stress test, and `2 -> 128` genome scaling benchmark (`benchmark_genome_scaling.sh`) |
 | [`03_docs/SPEC.md`](03_docs/SPEC.md) | Mathematical specification, trimming rules, cache layout, and QC guardrail definitions |

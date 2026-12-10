@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::fasta_parser::{write_canonical_fasta, GenomeQualityControl};
+use crate::fasta_parser::{stage_canonical_fasta_from_source, GenomeQualityControl};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkaniPairHit {
@@ -103,7 +103,7 @@ pub fn compute_skani_pairwise(
     for genome_qc in genome_list {
         let staged_path = skani_staging_dir.join(format!("{}.fna", genome_qc.genome_sha256));
         if !staged_path.is_file() {
-            write_canonical_fasta(genome_qc, &staged_path)?;
+            stage_canonical_fasta_from_source(genome_qc, &staged_path)?;
         }
         staged_fasta_paths.push(staged_path);
     }

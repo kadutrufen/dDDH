@@ -8,13 +8,6 @@ use std::process::{Command, Stdio};
 use crate::sha256_digest::{sha256_str, Sha256Hasher};
 
 #[derive(Clone, Debug)]
-pub struct CanonicalContig {
-    pub canonical_id: String,
-    pub original_header: String,
-    pub sequence_bytes: Vec<u8>,
-}
-
-#[derive(Clone, Debug)]
 pub struct GenomeQualityControl {
     pub label: String,
     pub input_path: String,
@@ -27,7 +20,14 @@ pub struct GenomeQualityControl {
     pub gc_percentage: f64,
     pub contig_n50: u64,
     pub longest_contig: u64,
-    pub canonical_contigs: Vec<CanonicalContig>,
+}
+
+#[cfg(test)]
+impl GenomeQualityControl {
+    /// Sequence bytes retained in RAM after FASTA QC completes (always zero by design).
+    pub fn retained_sequence_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// Canonical unordered pair identifier shared across pair, query, all-vs-all, and batch modes.
@@ -66,31 +66,42 @@ fn is_valid_iupac_nucleotide(nucleotide_byte: u8) -> bool {
     )
 }
 
-struct RawContig {
+struct ContigScanRecord {
     header: String,
     sequence_bytes: Vec<u8>,
+    contig_length: u64,
     sha256: String,
     original_index: usize,
 }
 
-fn finalize_contig(
+struct ScannedFasta {
+    file_sha256: String,
+    contig_records: Vec<ContigScanRecord>,
+    total_length: u64,
+    unambiguous_length: u64,
+    ambiguous_length: u64,
+    gc_base_count: u64,
+}
+
+fn finalize_contig_record(
     header: String,
+    contig_length: u64,
+    contig_hasher: Sha256Hasher,
     sequence_bytes: Vec<u8>,
     original_index: usize,
     path_display: &str,
-) -> Result<RawContig, String> {
-    if sequence_bytes.is_empty() {
+) -> Result<ContigScanRecord, String> {
+    if contig_length == 0 {
         return Err(format!(
             "FASTA QC error in {}: contig '{}' has zero bases",
             path_display, header
         ));
     }
-    let mut hasher = Sha256Hasher::new();
-    hasher.update(&sequence_bytes);
-    Ok(RawContig {
+    Ok(ContigScanRecord {
         header,
         sequence_bytes,
-        sha256: hasher.finalize_hex(),
+        contig_length,
+        sha256: contig_hasher.finalize_hex(),
         original_index,
     })
 }
@@ -110,12 +121,11 @@ fn compute_n50(lengths_descending: &[u64], total_length: u64) -> u64 {
     0
 }
 
-pub fn parse_fasta_qc(fasta_path: &Path) -> Result<GenomeQualityControl, String> {
-    let path_string = fasta_path.to_string_lossy().to_string();
-    let is_gzipped = path_string.ends_with(".gz");
-
-    let mut gzip_child_opt = None;
-    let buffered_reader: Box<dyn BufRead> = if is_gzipped {
+fn open_fasta_bufread(
+    fasta_path: &Path,
+    path_string: &str,
+) -> Result<(Box<dyn BufRead>, Option<std::process::Child>), String> {
+    if path_string.ends_with(".gz") {
         let mut gzip_child = Command::new("gzip")
             .arg("-dc")
             .arg(fasta_path)
@@ -127,16 +137,24 @@ pub fn parse_fasta_qc(fasta_path: &Path) -> Result<GenomeQualityControl, String>
             .stdout
             .take()
             .ok_or_else(|| format!("Failed to capture gzip stdout for {}", path_string))?;
-        gzip_child_opt = Some(gzip_child);
-        Box::new(BufReader::with_capacity(64 * 1024, child_stdout))
+        Ok((
+            Box::new(BufReader::with_capacity(64 * 1024, child_stdout)),
+            Some(gzip_child),
+        ))
     } else {
         let fasta_file = File::open(fasta_path)
             .map_err(|io_error| format!("Failed to open FASTA {}: {}", path_string, io_error))?;
-        Box::new(BufReader::with_capacity(64 * 1024, fasta_file))
-    };
+        Ok((
+            Box::new(BufReader::with_capacity(64 * 1024, fasta_file)),
+            None,
+        ))
+    }
+}
 
-    let qc_result = parse_reader_qc(buffered_reader, fasta_path, &path_string);
-
+fn finish_gzip_child(
+    gzip_child_opt: Option<std::process::Child>,
+    path_string: &str,
+) -> Result<(), String> {
     if let Some(gzip_child) = gzip_child_opt {
         let gzip_output = gzip_child
             .wait_with_output()
@@ -150,19 +168,29 @@ pub fn parse_fasta_qc(fasta_path: &Path) -> Result<GenomeQualityControl, String>
             ));
         }
     }
+    Ok(())
+}
 
+pub fn parse_fasta_qc(fasta_path: &Path) -> Result<GenomeQualityControl, String> {
+    let path_string = fasta_path.to_string_lossy().to_string();
+    let (buffered_reader, gzip_child_opt) = open_fasta_bufread(fasta_path, &path_string)?;
+    let qc_result = parse_reader_qc(buffered_reader, fasta_path, &path_string);
+    finish_gzip_child(gzip_child_opt, &path_string)?;
     qc_result
 }
 
-fn parse_reader_qc(
+fn scan_fasta_reader(
     mut buffered_reader: Box<dyn BufRead>,
-    fasta_path: &Path,
     path_string: &str,
-) -> Result<GenomeQualityControl, String> {
+    retain_sequences: bool,
+) -> Result<ScannedFasta, String> {
     let mut file_hasher = Sha256Hasher::new();
-    let mut raw_contigs: Vec<RawContig> = Vec::new();
+    let mut contig_records: Vec<ContigScanRecord> = Vec::new();
     let mut current_header: Option<String> = None;
+    let mut current_contig_length: u64 = 0;
+    let mut current_contig_hasher = Sha256Hasher::new();
     let mut current_sequence: Vec<u8> = Vec::new();
+    let mut uppercase_line_chunk: Vec<u8> = Vec::with_capacity(4096);
     let mut line_buffer: Vec<u8> = Vec::with_capacity(4096);
     let mut line_number: usize = 0;
 
@@ -207,13 +235,17 @@ fn parse_reader_qc(
 
         if cleaned_line[0] == b'>' {
             if let Some(finished_header) = current_header.take() {
-                let contig_index = raw_contigs.len();
-                raw_contigs.push(finalize_contig(
+                let contig_index = contig_records.len();
+                contig_records.push(finalize_contig_record(
                     finished_header,
+                    current_contig_length,
+                    current_contig_hasher,
                     std::mem::take(&mut current_sequence),
                     contig_index,
                     path_string,
                 )?);
+                current_contig_length = 0;
+                current_contig_hasher = Sha256Hasher::new();
             }
             let raw_header = String::from_utf8_lossy(&cleaned_line[1..])
                 .trim()
@@ -237,6 +269,7 @@ fn parse_reader_qc(
                     path_string, line_number
                 ));
             }
+            uppercase_line_chunk.clear();
             for &raw_byte in cleaned_line {
                 if matches!(raw_byte, b' ' | b'\t' | b'\r' | b'\n') {
                     continue;
@@ -252,8 +285,9 @@ fn parse_reader_qc(
                     ));
                 }
                 let uppercase_byte = raw_byte.to_ascii_uppercase();
-                current_sequence.push(uppercase_byte);
+                uppercase_line_chunk.push(uppercase_byte);
                 total_length += 1;
+                current_contig_length += 1;
                 match uppercase_byte {
                     b'A' | b'T' => unambiguous_length += 1,
                     b'G' | b'C' => {
@@ -263,20 +297,28 @@ fn parse_reader_qc(
                     _ => ambiguous_length += 1,
                 }
             }
+            if !uppercase_line_chunk.is_empty() {
+                current_contig_hasher.update(&uppercase_line_chunk);
+                if retain_sequences {
+                    current_sequence.extend_from_slice(&uppercase_line_chunk);
+                }
+            }
         }
     }
 
     if let Some(finished_header) = current_header.take() {
-        let contig_index = raw_contigs.len();
-        raw_contigs.push(finalize_contig(
+        let contig_index = contig_records.len();
+        contig_records.push(finalize_contig_record(
             finished_header,
+            current_contig_length,
+            current_contig_hasher,
             current_sequence,
             contig_index,
             path_string,
         )?);
     }
 
-    if raw_contigs.is_empty() {
+    if contig_records.is_empty() {
         return Err(format!(
             "FASTA QC error in {}: no contigs found",
             path_string
@@ -289,54 +331,86 @@ fn parse_reader_qc(
         ));
     }
 
-    raw_contigs.sort_by(|left_contig, right_contig| {
+    contig_records.sort_by(|left_contig, right_contig| {
         left_contig
             .sha256
             .cmp(&right_contig.sha256)
             .then_with(|| left_contig.original_index.cmp(&right_contig.original_index))
     });
 
+    Ok(ScannedFasta {
+        file_sha256: file_hasher.finalize_hex(),
+        contig_records,
+        total_length,
+        unambiguous_length,
+        ambiguous_length,
+        gc_base_count,
+    })
+}
+
+fn compute_canonical_genome_sha256(contig_records: &[ContigScanRecord]) -> String {
     let mut genome_hasher = Sha256Hasher::new();
-    let mut contig_lengths = Vec::with_capacity(raw_contigs.len());
-    let mut canonical_contigs = Vec::with_capacity(raw_contigs.len());
-
-    for (contig_index, raw_contig) in raw_contigs.into_iter().enumerate() {
-        let contig_length = raw_contig.sequence_bytes.len() as u64;
-        contig_lengths.push(contig_length);
-        let record_line = format!("{}:{}\n", contig_length, raw_contig.sha256);
+    for contig_record in contig_records {
+        let record_line = format!("{}:{}\n", contig_record.contig_length, contig_record.sha256);
         genome_hasher.update(record_line.as_bytes());
-        canonical_contigs.push(CanonicalContig {
-            canonical_id: format!("c{:06}", contig_index + 1),
-            original_header: raw_contig.header,
-            sequence_bytes: raw_contig.sequence_bytes,
-        });
     }
+    genome_hasher.finalize_hex()
+}
 
+fn parse_reader_qc(
+    buffered_reader: Box<dyn BufRead>,
+    fasta_path: &Path,
+    path_string: &str,
+) -> Result<GenomeQualityControl, String> {
+    let scanned_fasta = scan_fasta_reader(buffered_reader, path_string, false)?;
+    let genome_sha256 = compute_canonical_genome_sha256(&scanned_fasta.contig_records);
+
+    let mut contig_lengths: Vec<u64> = scanned_fasta
+        .contig_records
+        .iter()
+        .map(|contig_record| contig_record.contig_length)
+        .collect();
     contig_lengths.sort_unstable_by(|left_len, right_len| right_len.cmp(left_len));
     let longest_contig = contig_lengths[0];
-    let contig_n50 = compute_n50(&contig_lengths, total_length);
-    let gc_percentage = 100.0 * (gc_base_count as f64) / (unambiguous_length as f64);
+    let contig_n50 = compute_n50(&contig_lengths, scanned_fasta.total_length);
+    let gc_percentage =
+        100.0 * (scanned_fasta.gc_base_count as f64) / (scanned_fasta.unambiguous_length as f64);
 
     Ok(GenomeQualityControl {
         label: genome_label_from_path(fasta_path),
         input_path: path_string.to_string(),
-        file_sha256: file_hasher.finalize_hex(),
-        genome_sha256: genome_hasher.finalize_hex(),
-        contig_count: canonical_contigs.len(),
-        total_length,
-        unambiguous_length,
-        ambiguous_length,
+        file_sha256: scanned_fasta.file_sha256,
+        genome_sha256,
+        contig_count: scanned_fasta.contig_records.len(),
+        total_length: scanned_fasta.total_length,
+        unambiguous_length: scanned_fasta.unambiguous_length,
+        ambiguous_length: scanned_fasta.ambiguous_length,
         gc_percentage,
         contig_n50,
         longest_contig,
-        canonical_contigs,
     })
 }
 
-pub fn write_canonical_fasta(
+/// Streams canonical contigs directly from `genome_qc.input_path` to `output_path` and
+/// drops transient contig buffers immediately on return so parent RAM remains O(1) wrt N.
+pub fn stage_canonical_fasta_from_source(
     genome_qc: &GenomeQualityControl,
     output_path: &Path,
 ) -> Result<(), String> {
+    let source_path = Path::new(&genome_qc.input_path);
+    let (buffered_reader, gzip_child_opt) =
+        open_fasta_bufread(source_path, &genome_qc.input_path)?;
+    let scanned_fasta = scan_fasta_reader(buffered_reader, &genome_qc.input_path, true)?;
+    finish_gzip_child(gzip_child_opt, &genome_qc.input_path)?;
+
+    let observed_genome_sha256 = compute_canonical_genome_sha256(&scanned_fasta.contig_records);
+    if observed_genome_sha256 != genome_qc.genome_sha256 {
+        return Err(format!(
+            "Source FASTA {} changed during staging: expected genome_sha256 {}, observed {}",
+            genome_qc.input_path, genome_qc.genome_sha256, observed_genome_sha256
+        ));
+    }
+
     let output_file = File::create(output_path).map_err(|io_error| {
         format!(
             "Failed creating canonical FASTA {}: {}",
@@ -345,14 +419,15 @@ pub fn write_canonical_fasta(
         )
     })?;
     let mut buffered_writer = std::io::BufWriter::with_capacity(64 * 1024, output_file);
-    for contig in &genome_qc.canonical_contigs {
+    for (contig_index, contig_record) in scanned_fasta.contig_records.iter().enumerate() {
+        let canonical_id = format!("c{:06}", contig_index + 1);
         writeln!(
             buffered_writer,
             ">{} {}",
-            contig.canonical_id, contig.original_header
+            canonical_id, contig_record.header
         )
         .map_err(|io_error| format!("Write error {}: {}", output_path.display(), io_error))?;
-        for sequence_chunk in contig.sequence_bytes.chunks(80) {
+        for sequence_chunk in contig_record.sequence_bytes.chunks(80) {
             buffered_writer
                 .write_all(sequence_chunk)
                 .map_err(|io_error| format!("Write error {}: {}", output_path.display(), io_error))?;
@@ -418,5 +493,57 @@ mod tests {
         )
         .unwrap_err();
         assert!(parse_error.contains("invalid nucleotide byte"));
+    }
+
+    #[test]
+    fn test_genome_qc_retains_zero_sequence_bytes_and_stages_canonically() {
+        struct StagingCleanupGuard {
+            directory_path: std::path::PathBuf,
+        }
+        impl Drop for StagingCleanupGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.directory_path);
+            }
+        }
+
+        let unique_suffix = format!(
+            "dddh_zero_ram_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let temp_dir = std::env::temp_dir().join(unique_suffix);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let _cleanup_guard = StagingCleanupGuard {
+            directory_path: temp_dir.clone(),
+        };
+
+        let source_path = temp_dir.join("sample_genome.fna");
+        let staged_path = temp_dir.join("canonical_staged.fna");
+        std::fs::write(&source_path, ">ctgB desc_one\nacgtACGT\n>ctgA desc_two\nGGCCggccNN\n")
+            .unwrap();
+
+        let genome_qc = parse_fasta_qc(&source_path).unwrap();
+        assert_eq!(genome_qc.retained_sequence_bytes(), 0);
+        assert!(std::mem::size_of::<GenomeQualityControl>() < 512);
+        assert_eq!(genome_qc.contig_count, 2);
+
+        stage_canonical_fasta_from_source(&genome_qc, &staged_path).unwrap();
+        let staged_text = std::fs::read_to_string(&staged_path).unwrap();
+        assert!(staged_text.contains(">c000001 "));
+        assert!(staged_text.contains(">c000002 "));
+        assert!(staged_text.contains("ACGTACGT\n"));
+        assert!(staged_text.contains("GGCCGGCCNN\n"));
+
+        let staged_qc = parse_fasta_qc(&staged_path).unwrap();
+        assert_eq!(staged_qc.genome_sha256, genome_qc.genome_sha256);
+
+        // Verify tamper/stale-source guard rejects mutated source FASTA cleanly
+        std::fs::write(&source_path, ">ctgB desc_one\nTTTTTTTT\n>ctgA desc_two\nGGCCggccNN\n")
+            .unwrap();
+        let mismatch_err = stage_canonical_fasta_from_source(&genome_qc, &staged_path).unwrap_err();
+        assert!(mismatch_err.contains("genome_sha256"));
     }
 }

@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::fasta_parser::{write_canonical_fasta, GenomeQualityControl};
+use crate::fasta_parser::{stage_canonical_fasta_from_source, GenomeQualityControl};
 use crate::hsp_trimming::{
     resolve_overlaps, DirectionalStats, HspLengthMetric, HspRecord, TrimMode,
 };
@@ -188,7 +188,7 @@ pub fn ensure_staged_genome(
     let temp_db_prefix = temp_directory.join("blastdb");
 
     let build_result = (|| -> Result<(), String> {
-        write_canonical_fasta(genome_qc, &temp_fasta_path)?;
+        stage_canonical_fasta_from_source(genome_qc, &temp_fasta_path)?;
         let makedb_output = Command::new(makeblastdb_binary)
             .arg("-in")
             .arg(&temp_fasta_path)
@@ -276,7 +276,7 @@ pub fn ensure_staged_canonical_fasta(
 
     let temp_fasta_path = temp_directory.join("genome.fna");
     let build_result = (|| -> Result<(), String> {
-        write_canonical_fasta(genome_qc, &temp_fasta_path)?;
+        stage_canonical_fasta_from_source(genome_qc, &temp_fasta_path)?;
         fs::write(temp_directory.join(".ready"), b"ok\n")
             .map_err(|io_error| format!("Failed writing .ready marker: {}", io_error))?;
         Ok(())
