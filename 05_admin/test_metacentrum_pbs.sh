@@ -192,12 +192,12 @@ results_dir <- cli_args[2]
 sqlite_path <- cli_args[3]
 
 if (!file.exists(trace_path)) stop("Missing Nextflow trace: ", trace_path)
-trace_dt <- fread(trace_path)
-stopifnot(nrow(trace_dt) >= 5L, all(trace_dt$status == "COMPLETED"))
+trace_table <- fread(trace_path)
+stopifnot(nrow(trace_table) >= 5L, all(trace_table$status == "COMPLETED"))
 
 cat("Nextflow Trace Summary (tasks, native/PBS job IDs, status, wall, RSS):\n")
-display_cols <- intersect(c("task_id", "native_id", "name", "status", "realtime", "peak_rss"), names(trace_dt))
-print(trace_dt[, ..display_cols])
+display_columns <- intersect(c("task_id", "native_id", "name", "status", "realtime", "peak_rss"), names(trace_table))
+print(trace_table[, ..display_columns])
 
 raw_tsv_path <- file.path(results_dir, "all_pairs.tsv")
 calibrated_tsv_path <- file.path(results_dir, "all_pairs_calibrated.tsv")
@@ -205,30 +205,30 @@ tree_nwk_path <- file.path(results_dir, "fastme_tree.nwk")
 d4_matrix_path <- file.path(results_dir, "d4_matrix.tsv")
 d4_clusters_path <- file.path(results_dir, "d4_clusters.tsv")
 
-for (req_file in c(raw_tsv_path, calibrated_tsv_path, tree_nwk_path, d4_matrix_path, d4_clusters_path, sqlite_path)) {
-  if (!file.exists(req_file) || file.info(req_file)$size <= 0) {
-    stop("Missing or empty workflow output artifact: ", req_file)
+for (required_file in c(raw_tsv_path, calibrated_tsv_path, tree_nwk_path, d4_matrix_path, d4_clusters_path, sqlite_path)) {
+  if (!file.exists(required_file) || file.info(required_file)$size <= 0) {
+    stop("Missing or empty workflow output artifact: ", required_file)
   }
 }
 
-raw_dt <- fread(raw_tsv_path)
-cal_dt <- fread(calibrated_tsv_path)
+raw_results_table <- fread(raw_tsv_path)
+calibrated_results_table <- fread(calibrated_tsv_path)
 stopifnot(
-  nrow(raw_dt) == 6L,
-  nrow(cal_dt) == 6L,
-  all(cal_dt$status == "OK"),
-  all(is.finite(cal_dt$dddh_f2_pct)),
-  all(cal_dt$calibration_status == "GGDC3_VALIDATED_N56")
+  nrow(raw_results_table) == 6L,
+  nrow(calibrated_results_table) == 6L,
+  all(calibrated_results_table$status == "OK"),
+  all(is.finite(calibrated_results_table$dddh_f2_pct)),
+  all(calibrated_results_table$calibration_status == "GGDC3_VALIDATED_N56")
 )
 
-sqlite_conn <- dbConnect(SQLite(), sqlite_path)
-pair_count <- dbGetQuery(sqlite_conn, "SELECT COUNT(*) AS n_rows FROM pair_distances")$n_rows[1L]
-dbDisconnect(sqlite_conn)
+sqlite_connection <- dbConnect(SQLite(), sqlite_path)
+pair_count <- dbGetQuery(sqlite_connection, "SELECT COUNT(*) AS n_rows FROM pair_distances")$n_rows[1L]
+dbDisconnect(sqlite_connection)
 if (pair_count < 1L) stop("SQLite cache table is empty after Nextflow aggregation")
 
 message(sprintf(
   "[test_metacentrum_pbs.sh] Verified %d pairs calibrated (GGDC3_VALIDATED_N56), FastME tree, and SQLite cache (%d rows)",
-  nrow(cal_dt), pair_count
+  nrow(calibrated_results_table), pair_count
 ))
 RSCRIPT
 

@@ -261,8 +261,56 @@ if (length(all_violations) > 0L) {
   cat(paste(" ", all_violations, collapse = "\n"), "\n", file = stderr())
   quit(status = 1L)
 }
-cat(sprintf("PASS (Gate 4): 0 home paths & 0 cryptic variable bindings across %d tracked source files\n", length(source_files)))
+cat(sprintf("PASS (Gate 4a): 0 home paths & 0 cryptic variable bindings across %d tracked Rust/R/Bash/Nextflow files\n", length(source_files)))
 RSCRIPT
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "FAIL (Gate 4b): python3 is required for AST auditing of tracked .py files" >&2
+  exit 1
+fi
+python3 - <<'PYEOF'
+import ast
+import pathlib
+import subprocess
+import sys
+
+tracked_python_files = [
+    file_item for file_item in subprocess.check_output(["git", "ls-files", "*.py"], text=True).splitlines()
+    if file_item.strip() and pathlib.Path(file_item).is_file()
+]
+python_allowlist = {"_", "cls"}
+python_violations = []
+
+for python_file in tracked_python_files:
+    source_text = pathlib.Path(python_file).read_text(encoding="utf-8")
+    syntax_tree = ast.parse(source_text, filename=python_file)
+    for syntax_node in ast.walk(syntax_tree):
+        if isinstance(syntax_node, ast.Name) and isinstance(syntax_node.ctx, ast.Store):
+            cleaned_name = syntax_node.id.lstrip("_")
+            if cleaned_name and len(cleaned_name) <= 3 and syntax_node.id not in python_allowlist:
+                python_violations.append(f"{python_file}:{syntax_node.lineno}:{syntax_node.id}")
+        elif isinstance(syntax_node, ast.arg):
+            cleaned_name = syntax_node.arg.lstrip("_")
+            if cleaned_name and len(cleaned_name) <= 3 and syntax_node.arg not in python_allowlist:
+                python_violations.append(f"{python_file}:{syntax_node.lineno}:arg({syntax_node.arg})")
+        elif isinstance(syntax_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not (syntax_node.name.startswith("__") and syntax_node.name.endswith("__")):
+                cleaned_name = syntax_node.name.lstrip("_")
+                if cleaned_name and len(cleaned_name) <= 3 and syntax_node.name not in python_allowlist:
+                    python_violations.append(f"{python_file}:{syntax_node.lineno}:def({syntax_node.name})")
+        elif isinstance(syntax_node, ast.ExceptHandler) and syntax_node.name:
+            cleaned_name = syntax_node.name.lstrip("_")
+            if cleaned_name and len(cleaned_name) <= 3 and syntax_node.name not in python_allowlist:
+                python_violations.append(f"{python_file}:{syntax_node.lineno}:except({syntax_node.name})")
+
+if python_violations:
+    print("FAIL (Gate 4b): Found cryptic 1-3 character Python binding(s):", file=sys.stderr)
+    for violation_entry in sorted(set(python_violations)):
+        print(f"  {violation_entry}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"PASS (Gate 4b): 0 cryptic variable/parameter bindings across {len(tracked_python_files)} tracked Python file(s) (AST)")
+PYEOF
 
 echo "=== Gate 5/6: Repository Size (<= 5 MB) & Secret Pattern Guard ==="
 "${SOLVER_BIN}" run -n "${ENV_NAME}" Rscript - <<'RSCRIPT'

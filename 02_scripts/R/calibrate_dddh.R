@@ -92,8 +92,8 @@ detach_glm_environment <- function(glm_object) {
   glm_object
 }
 
-fit_ci_envelope_weights <- function(distance_vec, low_pct_vec, high_pct_vec, transform_mode, log_epsilon) {
-  valid_idx <- which(
+fit_confidence_interval_envelope_weights <- function(distance_vec, low_pct_vec, high_pct_vec, transform_mode, log_epsilon) {
+  valid_indices <- which(
     is.finite(distance_vec) &
       distance_vec > 0.0 &
       distance_vec < 1.0 &
@@ -101,19 +101,19 @@ fit_ci_envelope_weights <- function(distance_vec, low_pct_vec, high_pct_vec, tra
       is.finite(high_pct_vec) &
       high_pct_vec >= low_pct_vec
   )
-  if (length(valid_idx) < 5L) {
+  if (length(valid_indices) < 5L) {
     return(NULL)
   }
-  predictor_vals <- compute_predictor_values(distance_vec[valid_idx], transform_mode, log_epsilon)
-  if (length(unique(predictor_vals)) < 2L) {
+  predictor_values <- compute_predictor_values(distance_vec[valid_indices], transform_mode, log_epsilon)
+  if (length(unique(predictor_values)) < 2L) {
     return(NULL)
   }
-  low_prop <- pmin(pmax(low_pct_vec[valid_idx] / 100.0, 1e-6), 1.0 - 1e-6)
-  high_prop <- pmin(pmax(high_pct_vec[valid_idx] / 100.0, 1e-6), 1.0 - 1e-6)
+  low_prop <- pmin(pmax(low_pct_vec[valid_indices] / 100.0, 1e-6), 1.0 - 1e-6)
+  high_prop <- pmin(pmax(high_pct_vec[valid_indices] / 100.0, 1e-6), 1.0 - 1e-6)
   half_width_sq <- (0.5 * (qlogis(high_prop) - qlogis(low_prop)))^2
 
   variance_lm <- tryCatch(
-    stats::lm(half_width_sq ~ predictor_vals + I(predictor_vals^2)),
+    stats::lm(half_width_sq ~ predictor_values + I(predictor_values^2)),
     error = function(fit_error) NULL
   )
   if (is.null(variance_lm)) {
@@ -128,14 +128,14 @@ fit_ci_envelope_weights <- function(distance_vec, low_pct_vec, high_pct_vec, tra
     coeff_v0 = raw_coeffs[1L],
     coeff_v1 = raw_coeffs[2L],
     coeff_v2 = raw_coeffs[3L],
-    n_envelope_train = length(valid_idx)
+    n_envelope_train = length(valid_indices)
   )
 }
 
-evaluate_envelope_half_width <- function(predictor_vals, ci_envelope) {
+evaluate_envelope_half_width <- function(predictor_values, ci_envelope) {
   variance_est <- ci_envelope$coeff_v0 +
-    ci_envelope$coeff_v1 * predictor_vals +
-    ci_envelope$coeff_v2 * (predictor_vals^2)
+    ci_envelope$coeff_v1 * predictor_values +
+    ci_envelope$coeff_v2 * (predictor_values^2)
   sqrt(pmax(variance_est, 1e-8))
 }
 
@@ -167,17 +167,17 @@ predict_glm_with_boundary <- function(
     ci_high_pct[one_mask] <- 0.0
   }
   if (any(interior_mask)) {
-    predictor_vals <- compute_predictor_values(
+    predictor_values <- compute_predictor_values(
       numeric_distances[interior_mask],
       transform_mode,
       log_epsilon
     )
-    prediction_frame <- data.frame(predictor_distance = predictor_vals)
+    prediction_frame <- data.frame(predictor_distance = predictor_values)
     if (!is.null(ci_envelope) && is.finite(ci_envelope$coeff_v0)) {
       linear_predictor <- as.numeric(
         stats::predict(glm_model, newdata = prediction_frame, type = "link")
       )
-      half_width_eta <- evaluate_envelope_half_width(predictor_vals, ci_envelope)
+      half_width_eta <- evaluate_envelope_half_width(predictor_values, ci_envelope)
       estimate_pct[interior_mask] <- plogis(linear_predictor) * 100.0
       ci_low_pct[interior_mask] <- plogis(linear_predictor - half_width_eta) * 100.0
       ci_high_pct[interior_mask] <- plogis(linear_predictor + half_width_eta) * 100.0
@@ -221,9 +221,9 @@ fit_single_formula_glm <- function(
 
   select_training_indices <- function(dist_vec) {
     if (transform_mode == "log") {
-      interior_idx <- which(dist_vec > 0.0 & dist_vec < 1.0)
-      if (length(interior_idx) >= 3L && length(unique(dist_vec[interior_idx])) >= 2L) {
-        return(interior_idx)
+      interior_indices <- which(dist_vec > 0.0 & dist_vec < 1.0)
+      if (length(interior_indices) >= 3L && length(unique(dist_vec[interior_indices])) >= 2L) {
+        return(interior_indices)
       }
     }
     seq_along(dist_vec)
@@ -266,17 +266,17 @@ fit_single_formula_glm <- function(
   } else NA_real_
 
   ci_envelope <- if (has_ci_columns) {
-    fit_ci_envelope_weights(raw_distances, observed_ci_low, observed_ci_high, transform_mode, log_epsilon)
+    fit_confidence_interval_envelope_weights(raw_distances, observed_ci_low, observed_ci_high, transform_mode, log_epsilon)
   } else NULL
 
-  in_sample_pred_bundle <- predict_glm_with_boundary(
+  in_sample_prediction_bundle <- predict_glm_with_boundary(
     glm_logit_model,
     raw_distances,
     transform_mode,
     log_epsilon,
     ci_envelope = ci_envelope
   )
-  prediction_errors <- in_sample_pred_bundle$estimate - observed_percent
+  prediction_errors <- in_sample_prediction_bundle$estimate - observed_percent
 
   # Exact Leave-One-Out CV diagnostics (point estimate + Model C.I. envelope)
   total_pairs <- length(raw_distances)
@@ -286,16 +286,16 @@ fit_single_formula_glm <- function(
   for (leave_index in seq_len(total_pairs)) {
     fold_distances <- raw_distances[-leave_index]
     fold_observed <- observed_percent[-leave_index]
-    fold_train_idx <- select_training_indices(fold_distances)
-    if (length(fold_train_idx) >= 3L &&
-        length(unique(fold_distances[fold_train_idx])) >= 2L) {
+    fold_train_indices <- select_training_indices(fold_distances)
+    if (length(fold_train_indices) >= 3L &&
+        length(unique(fold_distances[fold_train_indices])) >= 2L) {
       fold_frame <- data.frame(
         predictor_distance = compute_predictor_values(
-          fold_distances[fold_train_idx],
+          fold_distances[fold_train_indices],
           transform_mode,
           log_epsilon
         ),
-        response_proportion = pmin(pmax(fold_observed[fold_train_idx] / 100.0, 1e-6), 1.0 - 1e-6)
+        response_proportion = pmin(pmax(fold_observed[fold_train_indices] / 100.0, 1e-6), 1.0 - 1e-6)
       )
       fold_glm <- tryCatch(
         suppressWarnings(
@@ -307,8 +307,8 @@ fit_single_formula_glm <- function(
         ),
         error = function(fit_error) NULL
       )
-      fold_env <- if (has_ci_columns) {
-        fit_ci_envelope_weights(
+      fold_environment <- if (has_ci_columns) {
+        fit_confidence_interval_envelope_weights(
           fold_distances,
           observed_ci_low[-leave_index],
           observed_ci_high[-leave_index],
@@ -317,29 +317,29 @@ fit_single_formula_glm <- function(
         )
       } else NULL
       if (!is.null(fold_glm)) {
-        fold_pred_bundle <- predict_glm_with_boundary(
+        fold_prediction_bundle <- predict_glm_with_boundary(
           fold_glm,
           raw_distances[leave_index],
           transform_mode,
           log_epsilon,
-          ci_envelope = fold_env
+          ci_envelope = fold_environment
         )
-        oof_predictions[leave_index] <- fold_pred_bundle$estimate
-        oof_ci_low[leave_index] <- fold_pred_bundle$ci_low
-        oof_ci_high[leave_index] <- fold_pred_bundle$ci_high
+        oof_predictions[leave_index] <- fold_prediction_bundle$estimate
+        oof_ci_low[leave_index] <- fold_prediction_bundle$ci_low
+        oof_ci_high[leave_index] <- fold_prediction_bundle$ci_high
       }
     }
   }
   valid_oof_mask <- is.finite(oof_predictions)
-  oof_diffs <- oof_predictions[valid_oof_mask] - observed_percent[valid_oof_mask]
-  loo_cv_mae_pct <- if (length(oof_diffs) > 0L) mean(abs(oof_diffs)) else NA_real_
-  loo_cv_rmse_pct <- if (length(oof_diffs) > 0L) sqrt(mean(oof_diffs^2)) else NA_real_
-  loo_cv_bias_pct <- if (length(oof_diffs) > 0L) mean(oof_diffs) else NA_real_
-  oof_diff_sd <- if (length(oof_diffs) >= 2L) stats::sd(oof_diffs) else NA_real_
-  loo_cv_loa_low_pct <- if (is.finite(oof_diff_sd)) loo_cv_bias_pct - 1.96 * oof_diff_sd else NA_real_
-  loo_cv_loa_high_pct <- if (is.finite(oof_diff_sd)) loo_cv_bias_pct + 1.96 * oof_diff_sd else NA_real_
+  out_of_fold_differences <- oof_predictions[valid_oof_mask] - observed_percent[valid_oof_mask]
+  loo_cv_mae_pct <- if (length(out_of_fold_differences) > 0L) mean(abs(out_of_fold_differences)) else NA_real_
+  loo_cv_rmse_pct <- if (length(out_of_fold_differences) > 0L) sqrt(mean(out_of_fold_differences^2)) else NA_real_
+  loo_cv_bias_pct <- if (length(out_of_fold_differences) > 0L) mean(out_of_fold_differences) else NA_real_
+  out_of_fold_diff_sd <- if (length(out_of_fold_differences) >= 2L) stats::sd(out_of_fold_differences) else NA_real_
+  loo_cv_loa_low_pct <- if (is.finite(out_of_fold_diff_sd)) loo_cv_bias_pct - 1.96 * out_of_fold_diff_sd else NA_real_
+  loo_cv_loa_high_pct <- if (is.finite(out_of_fold_diff_sd)) loo_cv_bias_pct + 1.96 * out_of_fold_diff_sd else NA_real_
 
-  loo_cv_species_70_concordance <- if (length(oof_diffs) > 0L) {
+  loo_cv_species_70_concordance <- if (length(out_of_fold_differences) > 0L) {
     mean((observed_percent[valid_oof_mask] >= 70.0) == (oof_predictions[valid_oof_mask] >= 70.0))
   } else NA_real_
   non_grey_mask <- valid_oof_mask & (observed_percent < 65.0 | observed_percent > 75.0)
@@ -347,26 +347,26 @@ fit_single_formula_glm <- function(
   loo_cv_species_70_nongrey_concordance <- if (any(non_grey_mask)) {
     mean((observed_percent[non_grey_mask] >= 70.0) == (oof_predictions[non_grey_mask] >= 70.0))
   } else NA_real_
-  loo_cv_subspecies_79_concordance <- if (length(oof_diffs) > 0L) {
+  loo_cv_subspecies_79_concordance <- if (length(out_of_fold_differences) > 0L) {
     mean((observed_percent[valid_oof_mask] >= 79.0) == (oof_predictions[valid_oof_mask] >= 79.0))
   } else NA_real_
 
   if (!is.null(ci_envelope)) {
     valid_ci_in <- is.finite(observed_ci_low) & is.finite(observed_ci_high) &
-      is.finite(in_sample_pred_bundle$ci_low) & is.finite(in_sample_pred_bundle$ci_high)
+      is.finite(in_sample_prediction_bundle$ci_low) & is.finite(in_sample_prediction_bundle$ci_high)
     valid_ci_oof <- is.finite(observed_ci_low) & is.finite(observed_ci_high) &
       is.finite(oof_ci_low) & is.finite(oof_ci_high)
     ci_envelope$ci_low_in_sample_mae_pct <- if (any(valid_ci_in)) {
-      mean(abs(in_sample_pred_bundle$ci_low[valid_ci_in] - observed_ci_low[valid_ci_in]))
+      mean(abs(in_sample_prediction_bundle$ci_low[valid_ci_in] - observed_ci_low[valid_ci_in]))
     } else NA_real_
     ci_envelope$ci_high_in_sample_mae_pct <- if (any(valid_ci_in)) {
-      mean(abs(in_sample_pred_bundle$ci_high[valid_ci_in] - observed_ci_high[valid_ci_in]))
+      mean(abs(in_sample_prediction_bundle$ci_high[valid_ci_in] - observed_ci_high[valid_ci_in]))
     } else NA_real_
     ci_envelope$ci_low_max_abs_err_pct <- if (any(valid_ci_in)) {
-      max(abs(in_sample_pred_bundle$ci_low[valid_ci_in] - observed_ci_low[valid_ci_in]))
+      max(abs(in_sample_prediction_bundle$ci_low[valid_ci_in] - observed_ci_low[valid_ci_in]))
     } else NA_real_
     ci_envelope$ci_high_max_abs_err_pct <- if (any(valid_ci_in)) {
-      max(abs(in_sample_pred_bundle$ci_high[valid_ci_in] - observed_ci_high[valid_ci_in]))
+      max(abs(in_sample_prediction_bundle$ci_high[valid_ci_in] - observed_ci_high[valid_ci_in]))
     } else NA_real_
     ci_envelope$ci_low_loo_cv_mae_pct <- if (any(valid_ci_oof)) {
       mean(abs(oof_ci_low[valid_ci_oof] - observed_ci_low[valid_ci_oof]))
@@ -447,7 +447,7 @@ fit_single_formula_glm <- function(
   )
 }
 
-predict_formula_with_ci <- function(fitted_formula, distance_vector) {
+predict_formula_with_confidence_interval <- function(fitted_formula, distance_vector) {
   active_transform <- if (!is.null(fitted_formula$transform_mode)) {
     fitted_formula$transform_mode
   } else {
@@ -467,7 +467,7 @@ predict_formula_with_ci <- function(fitted_formula, distance_vector) {
   )
 }
 
-strip_oof_vectors_for_rds <- function(fitted_formula) {
+strip_out_of_fold_vectors_for_rds <- function(fitted_formula) {
   if (is.null(fitted_formula)) return(NULL)
   fitted_formula$oof_predictions <- NULL
   fitted_formula$oof_ci_low <- NULL
@@ -482,23 +482,23 @@ extract_aligner_provenance <- function(manifest_json_path) {
   if (!file.exists(manifest_json_path)) {
     stop(sprintf("--manifest-json file not found: %s", manifest_json_path))
   }
-  manifest_obj <- fromJSON(manifest_json_path)
-  param_obj <- manifest_obj$parameters
-  if (is.null(param_obj)) {
+  manifest_object <- fromJSON(manifest_json_path)
+  parameter_object <- manifest_object$parameters
+  if (is.null(parameter_object)) {
     return(NULL)
   }
   list(
-    engine = param_obj$engine,
-    blastn_version = manifest_obj$blastn_version,
-    task = param_obj$task,
-    word_size = param_obj$word_size,
-    hsp_len_metric = param_obj$hsp_len_metric,
-    trim_mode = param_obj$trim_mode,
-    dust = param_obj$dust,
-    soft_masking = param_obj$soft_masking,
-    evalue = param_obj$evalue,
-    min_hsp_len = param_obj$min_hsp_len,
-    param_hash = param_obj$param_hash
+    engine = parameter_object$engine,
+    blastn_version = manifest_object$blastn_version,
+    task = parameter_object$task,
+    word_size = parameter_object$word_size,
+    hsp_len_metric = parameter_object$hsp_len_metric,
+    trim_mode = parameter_object$trim_mode,
+    dust = parameter_object$dust,
+    soft_masking = parameter_object$soft_masking,
+    evalue = parameter_object$evalue,
+    min_hsp_len = parameter_object$min_hsp_len,
+    param_hash = parameter_object$param_hash
   )
 }
 
@@ -567,9 +567,9 @@ if (cli_options$mode == "stub-check") {
     )
   } else {
     local_pair_table[, .pair_key := build_canonical_pair_key(query_label, ref_label)]
-    query_col_name <- if ("query_fasta" %in% names(benchmark_table)) "query_fasta" else "query_label"
-    ref_col_name <- if ("ref_fasta" %in% names(benchmark_table)) "ref_fasta" else "ref_label"
-    benchmark_table[, .pair_key := build_canonical_pair_key(get(query_col_name), get(ref_col_name))]
+    query_column_name <- if ("query_fasta" %in% names(benchmark_table)) "query_fasta" else "query_label"
+    reference_column_name <- if ("ref_fasta" %in% names(benchmark_table)) "ref_fasta" else "ref_label"
+    benchmark_table[, .pair_key := build_canonical_pair_key(get(query_column_name), get(reference_column_name))]
     merged_table <- merge(
       local_pair_table,
       benchmark_table,
@@ -704,16 +704,16 @@ if (cli_options$mode == "stub-check") {
     seed = cli_options$seed,
     aligner_provenance = aligner_provenance,
     formulas = list(
-      formula_one = strip_oof_vectors_for_rds(formula_one_fit),
-      formula_two = strip_oof_vectors_for_rds(formula_two_fit),
-      formula_three = strip_oof_vectors_for_rds(formula_three_fit)
+      formula_one = strip_out_of_fold_vectors_for_rds(formula_one_fit),
+      formula_two = strip_out_of_fold_vectors_for_rds(formula_two_fit),
+      formula_three = strip_out_of_fold_vectors_for_rds(formula_three_fit)
     ),
     prob70_formulas = list(
-      formula_one = strip_oof_vectors_for_rds(prob70_f1_fit),
-      formula_two = strip_oof_vectors_for_rds(prob70_f2_fit),
-      formula_three = strip_oof_vectors_for_rds(prob70_f3_fit)
+      formula_one = strip_out_of_fold_vectors_for_rds(prob70_f1_fit),
+      formula_two = strip_out_of_fold_vectors_for_rds(prob70_f2_fit),
+      formula_three = strip_out_of_fold_vectors_for_rds(prob70_f3_fit)
     ),
-    prob70_formula_two = strip_oof_vectors_for_rds(prob70_f2_fit)
+    prob70_formula_two = strip_out_of_fold_vectors_for_rds(prob70_f2_fit)
   )
 
   dir.create(dirname(cli_options$`model-rds`), recursive = TRUE, showWarnings = FALSE)
@@ -814,39 +814,39 @@ if (cli_options$mode == "stub-check") {
   formula_one_ci_low <- rep(NA_real_, row_count)
   formula_one_ci_high <- rep(NA_real_, row_count)
   if (!is.null(model_bundle$formulas$formula_one) && any(valid_d0_mask)) {
-    formula_one_pred <- predict_formula_with_ci(
+    formula_one_predictions <- predict_formula_with_confidence_interval(
       model_bundle$formulas$formula_one,
       local_pair_table$d0[valid_d0_mask]
     )
-    formula_one_est[valid_d0_mask] <- formula_one_pred$estimate
-    formula_one_ci_low[valid_d0_mask] <- formula_one_pred$ci_low
-    formula_one_ci_high[valid_d0_mask] <- formula_one_pred$ci_high
+    formula_one_est[valid_d0_mask] <- formula_one_predictions$estimate
+    formula_one_ci_low[valid_d0_mask] <- formula_one_predictions$ci_low
+    formula_one_ci_high[valid_d0_mask] <- formula_one_predictions$ci_high
   }
 
   formula_two_est <- rep(NA_real_, row_count)
   formula_two_ci_low <- rep(NA_real_, row_count)
   formula_two_ci_high <- rep(NA_real_, row_count)
   if (!is.null(model_bundle$formulas$formula_two) && any(valid_d4_mask)) {
-    formula_two_pred <- predict_formula_with_ci(
+    formula_two_predictions <- predict_formula_with_confidence_interval(
       model_bundle$formulas$formula_two,
       local_pair_table$d4[valid_d4_mask]
     )
-    formula_two_est[valid_d4_mask] <- formula_two_pred$estimate
-    formula_two_ci_low[valid_d4_mask] <- formula_two_pred$ci_low
-    formula_two_ci_high[valid_d4_mask] <- formula_two_pred$ci_high
+    formula_two_est[valid_d4_mask] <- formula_two_predictions$estimate
+    formula_two_ci_low[valid_d4_mask] <- formula_two_predictions$ci_low
+    formula_two_ci_high[valid_d4_mask] <- formula_two_predictions$ci_high
   }
 
   formula_three_est <- rep(NA_real_, row_count)
   formula_three_ci_low <- rep(NA_real_, row_count)
   formula_three_ci_high <- rep(NA_real_, row_count)
   if (!is.null(model_bundle$formulas$formula_three) && any(valid_d6_mask)) {
-    formula_three_pred <- predict_formula_with_ci(
+    formula_three_predictions <- predict_formula_with_confidence_interval(
       model_bundle$formulas$formula_three,
       local_pair_table$d6[valid_d6_mask]
     )
-    formula_three_est[valid_d6_mask] <- formula_three_pred$estimate
-    formula_three_ci_low[valid_d6_mask] <- formula_three_pred$ci_low
-    formula_three_ci_high[valid_d6_mask] <- formula_three_pred$ci_high
+    formula_three_est[valid_d6_mask] <- formula_three_predictions$estimate
+    formula_three_ci_low[valid_d6_mask] <- formula_three_predictions$ci_low
+    formula_three_ci_high[valid_d6_mask] <- formula_three_predictions$ci_high
   }
 
   prob70_f1_model <- if (!is.null(model_bundle$prob70_formulas) && !is.null(model_bundle$prob70_formulas$formula_one)) {
@@ -863,7 +863,7 @@ if (cli_options$mode == "stub-check") {
 
   prob70_f1_est <- rep(NA_real_, row_count)
   if (!is.null(prob70_f1_model) && any(valid_d0_mask)) {
-    prob70_f1_est[valid_d0_mask] <- predict_formula_with_ci(
+    prob70_f1_est[valid_d0_mask] <- predict_formula_with_confidence_interval(
       prob70_f1_model,
       local_pair_table$d0[valid_d0_mask]
     )$estimate
@@ -871,7 +871,7 @@ if (cli_options$mode == "stub-check") {
 
   prob70_f2_est <- rep(NA_real_, row_count)
   if (!is.null(prob70_f2_model) && any(valid_d4_mask)) {
-    prob70_f2_est[valid_d4_mask] <- predict_formula_with_ci(
+    prob70_f2_est[valid_d4_mask] <- predict_formula_with_confidence_interval(
       prob70_f2_model,
       local_pair_table$d4[valid_d4_mask]
     )$estimate
@@ -879,7 +879,7 @@ if (cli_options$mode == "stub-check") {
 
   prob70_f3_est <- rep(NA_real_, row_count)
   if (!is.null(prob70_f3_model) && any(valid_d6_mask)) {
-    prob70_f3_est[valid_d6_mask] <- predict_formula_with_ci(
+    prob70_f3_est[valid_d6_mask] <- predict_formula_with_confidence_interval(
       prob70_f3_model,
       local_pair_table$d6[valid_d6_mask]
     )$estimate

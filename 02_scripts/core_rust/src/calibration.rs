@@ -401,7 +401,7 @@ fn parse_optional_formula(
     }
 }
 
-fn logistic_percent(linear_eta: f64) -> f64 {
+fn evaluate_logistic_percent(linear_eta: f64) -> f64 {
     if linear_eta >= 0.0 {
         100.0 / (1.0 + (-linear_eta).exp())
     } else {
@@ -441,15 +441,15 @@ fn predict_formula_with_ci(
         raw_distance
     };
     let linear_eta = calibration_spec.intercept + calibration_spec.slope * predictor_value;
-    let point_estimate = logistic_percent(linear_eta);
+    let point_estimate = evaluate_logistic_percent(linear_eta);
 
     if let Some(envelope_spec) = &calibration_spec.ci_envelope {
         let predicted_variance = envelope_spec.coeff_v0
             + envelope_spec.coeff_v1 * predictor_value
             + envelope_spec.coeff_v2 * predictor_value * predictor_value;
         let half_width_eta = predicted_variance.max(1e-8).sqrt();
-        let ci_low_pct = logistic_percent(linear_eta - half_width_eta);
-        let ci_high_pct = logistic_percent(linear_eta + half_width_eta);
+        let ci_low_pct = evaluate_logistic_percent(linear_eta - half_width_eta);
+        let ci_high_pct = evaluate_logistic_percent(linear_eta + half_width_eta);
         (Some(point_estimate), Some(ci_low_pct), Some(ci_high_pct))
     } else {
         (
@@ -460,7 +460,7 @@ fn predict_formula_with_ci(
     }
 }
 
-fn predict_prob70(
+fn predict_probability_ge_70(
     formula_params: Option<&FormulaCalibration>,
     distance_opt: Option<f64>,
     is_prefiltered_row: bool,
@@ -486,15 +486,15 @@ fn predict_prob70(
         raw_distance
     };
     let linear_eta = calibration_spec.intercept + calibration_spec.slope * predictor_value;
-    Some(logistic_percent(linear_eta))
+    Some(evaluate_logistic_percent(linear_eta))
 }
 
 impl CalibrationModel {
-    pub fn embedded() -> Result<Self, String> {
-        Self::from_json_str(EMBEDDED_GGDC3_MODEL_JSON)
+    pub fn load_embedded() -> Result<Self, String> {
+        Self::parse_from_json_str(EMBEDDED_GGDC3_MODEL_JSON)
     }
 
-    pub fn from_json_path(model_json_path: &Path) -> Result<Self, String> {
+    pub fn load_from_json_path(model_json_path: &Path) -> Result<Self, String> {
         let json_text = fs::read_to_string(model_json_path).map_err(|io_error| {
             format!(
                 "Failed reading calibration JSON {}: {}",
@@ -502,10 +502,10 @@ impl CalibrationModel {
                 io_error
             )
         })?;
-        Self::from_json_str(&json_text)
+        Self::parse_from_json_str(&json_text)
     }
 
-    pub fn from_json_str(raw_json: &str) -> Result<Self, String> {
+    pub fn parse_from_json_str(raw_json: &str) -> Result<Self, String> {
         let mut json_parser = JsonParser::new(raw_json);
         let root_value = json_parser.parse_root()?;
         let root_map = root_value
@@ -613,19 +613,19 @@ impl CalibrationModel {
             self.log_epsilon,
         );
 
-        let prob_dddh_ge_70_f1 = predict_prob70(
+        let prob_dddh_ge_70_f1 = predict_probability_ge_70(
             self.prob70_formula_one.as_ref(),
             distance_d0,
             is_prefiltered_row,
             self.log_epsilon,
         );
-        let prob_dddh_ge_70_f2 = predict_prob70(
+        let prob_dddh_ge_70_f2 = predict_probability_ge_70(
             self.prob70_formula_two.as_ref(),
             distance_d4,
             is_prefiltered_row,
             self.log_epsilon,
         );
-        let prob_dddh_ge_70_f3 = predict_prob70(
+        let prob_dddh_ge_70_f3 = predict_probability_ge_70(
             self.prob70_formula_three.as_ref(),
             distance_d6,
             is_prefiltered_row,
@@ -682,7 +682,7 @@ mod tests {
 
     #[test]
     fn test_embedded_model_parses_cleanly() {
-        let model = CalibrationModel::embedded().expect("embedded GGDC3 JSON should parse");
+        let model = CalibrationModel::load_embedded().expect("embedded GGDC3 JSON should parse");
         assert_eq!(model.calibration_status, "GGDC3_VALIDATED_N56");
         assert_eq!(model.default_transform_mode, "log");
         assert_eq!(
@@ -699,7 +699,7 @@ mod tests {
 
     #[test]
     fn test_boundary_physics_zero_and_one() {
-        let model = CalibrationModel::embedded().unwrap();
+        let model = CalibrationModel::load_embedded().unwrap();
         let identical_row =
             model.calibrate_pair_row("OK", Some(0.0), Some(0.0), Some(0.0), 0.0, "NONE");
         assert_eq!(identical_row.dddh_f2_pct, Some(100.0));
@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn test_prefiltered_and_species_boundary_flags() {
-        let model = CalibrationModel::embedded().unwrap();
+        let model = CalibrationModel::load_embedded().unwrap();
         let prefiltered_row = model.calibrate_pair_row(
             "PREFILTERED_BELOW_AF_CUTOFF",
             None,
@@ -786,7 +786,7 @@ mod tests {
         let temp_path =
             std::env::temp_dir().join(format!("dddh_calibration_test_{}.json", nonce_nanos));
         fs::write(&temp_path, custom_json).unwrap();
-        let loaded_model = CalibrationModel::from_json_path(&temp_path).unwrap();
+        let loaded_model = CalibrationModel::load_from_json_path(&temp_path).unwrap();
         let _ = fs::remove_file(&temp_path);
 
         assert_eq!(loaded_model.calibration_status, "CUSTOM_UNIT_MODEL");

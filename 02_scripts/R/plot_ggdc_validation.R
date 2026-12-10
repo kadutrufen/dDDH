@@ -32,14 +32,14 @@ option_spec_list <- list(
 )
 cli_options <- parse_args(OptionParser(option_list = option_spec_list))
 
-strip_fasta_ext <- function(path_values) {
+strip_fasta_extension <- function(path_values) {
   base_tokens <- basename(trimws(as.character(path_values)))
   sub("\\.(fa|fna|fasta|fas)(\\.gz)?$", "", base_tokens, ignore.case = TRUE)
 }
 
-canonical_pair_key <- function(left_values, right_values) {
-  left_clean <- strip_fasta_ext(left_values)
-  right_clean <- strip_fasta_ext(right_values)
+build_canonical_pair_key <- function(left_values, right_values) {
+  left_clean <- strip_fasta_extension(left_values)
+  right_clean <- strip_fasta_extension(right_values)
   ifelse(
     left_clean <= right_clean,
     paste0(left_clean, "||", right_clean),
@@ -47,26 +47,26 @@ canonical_pair_key <- function(left_values, right_values) {
   )
 }
 
-compute_panel_stats <- function(obs_values, pred_values) {
-  valid_mask <- is.finite(obs_values) & is.finite(pred_values)
-  obs_clean <- obs_values[valid_mask]
-  pred_clean <- pred_values[valid_mask]
-  diff_values <- pred_clean - obs_clean
-  pair_total <- length(obs_clean)
-  mean_bias <- mean(diff_values)
-  diff_sd <- if (pair_total >= 2L) stats::sd(diff_values) else 0.0
-  pearson_r <- if (pair_total >= 2L) suppressWarnings(stats::cor(obs_clean, pred_clean, method = "pearson")) else NA_real_
-  agree_70 <- sum((obs_clean >= 70.0) == (pred_clean >= 70.0))
-  agree_79 <- sum((obs_clean >= 79.0) == (pred_clean >= 79.0))
+compute_panel_statistics <- function(observed_values, predicted_values) {
+  valid_mask <- is.finite(observed_values) & is.finite(predicted_values)
+  observed_clean <- observed_values[valid_mask]
+  predicted_clean <- predicted_values[valid_mask]
+  difference_values <- predicted_clean - observed_clean
+  pair_total <- length(observed_clean)
+  mean_bias <- mean(difference_values)
+  difference_std_dev <- if (pair_total >= 2L) stats::sd(difference_values) else 0.0
+  pearson_r <- if (pair_total >= 2L) suppressWarnings(stats::cor(observed_clean, predicted_clean, method = "pearson")) else NA_real_
+  agree_70 <- sum((observed_clean >= 70.0) == (predicted_clean >= 70.0))
+  agree_79 <- sum((observed_clean >= 79.0) == (predicted_clean >= 79.0))
   list(
     pair_total = pair_total,
     pearson_r = pearson_r,
-    mae = mean(abs(diff_values)),
-    rmse = sqrt(mean(diff_values^2)),
-    max_abs = max(abs(diff_values)),
+    mae = mean(abs(difference_values)),
+    rmse = sqrt(mean(difference_values^2)),
+    max_abs = max(abs(difference_values)),
     mean_bias = mean_bias,
-    loa_low = mean_bias - 1.96 * diff_sd,
-    loa_high = mean_bias + 1.96 * diff_sd,
+    loa_low = mean_bias - 1.96 * difference_std_dev,
+    loa_high = mean_bias + 1.96 * difference_std_dev,
     agree_70 = agree_70,
     agree_79 = agree_79
   )
@@ -82,73 +82,73 @@ if (!file.exists(cli_options$`leaderboard-tsv`)) {
   stop("Missing --leaderboard-tsv: ", cli_options$`leaderboard-tsv`)
 }
 
-train_local_dt <- fread(cli_options$`train-local-tsv`)
-train_bench_dt <- fread(cli_options$`train-bench-tsv`)
-leaderboard_dt <- fread(cli_options$`leaderboard-tsv`)
+train_local_table <- fread(cli_options$`train-local-tsv`)
+train_benchmark_table <- fread(cli_options$`train-bench-tsv`)
+leaderboard_table <- fread(cli_options$`leaderboard-tsv`)
 
-local_col_first <- if ("query_label" %in% names(train_local_dt)) "query_label" else if ("fasta_a" %in% names(train_local_dt)) "fasta_a" else "query_fasta"
-local_col_second <- if ("ref_label" %in% names(train_local_dt)) "ref_label" else if ("fasta_b" %in% names(train_local_dt)) "fasta_b" else "ref_fasta"
-bench_col_first <- if ("query_fasta" %in% names(train_bench_dt)) "query_fasta" else "fasta_a"
-bench_col_second <- if ("ref_fasta" %in% names(train_bench_dt)) "ref_fasta" else "fasta_b"
+local_column_first <- if ("query_label" %in% names(train_local_table)) "query_label" else if ("fasta_a" %in% names(train_local_table)) "fasta_a" else "query_fasta"
+local_column_second <- if ("ref_label" %in% names(train_local_table)) "ref_label" else if ("fasta_b" %in% names(train_local_table)) "fasta_b" else "ref_fasta"
+benchmark_column_first <- if ("query_fasta" %in% names(train_benchmark_table)) "query_fasta" else "fasta_a"
+benchmark_column_second <- if ("ref_fasta" %in% names(train_benchmark_table)) "ref_fasta" else "fasta_b"
 
-train_local_dt[, pair_key := canonical_pair_key(.SD[[1L]], .SD[[2L]]), .SDcols = c(local_col_first, local_col_second)]
-train_bench_dt[, pair_key := canonical_pair_key(.SD[[1L]], .SD[[2L]]), .SDcols = c(bench_col_first, bench_col_second)]
-train_local_unique <- train_local_dt[!duplicated(pair_key)]
+train_local_table[, pair_key := build_canonical_pair_key(.SD[[1L]], .SD[[2L]]), .SDcols = c(local_column_first, local_column_second)]
+train_benchmark_table[, pair_key := build_canonical_pair_key(.SD[[1L]], .SD[[2L]]), .SDcols = c(benchmark_column_first, benchmark_column_second)]
+train_local_unique <- train_local_table[!duplicated(pair_key)]
 
-train_merged <- merge(train_bench_dt, train_local_unique, by = "pair_key", all = FALSE, suffixes = c("_bench", "_local"))
+train_merged <- merge(train_benchmark_table, train_local_unique, by = "pair_key", all = FALSE, suffixes = c("_bench", "_local"))
 train_merged <- train_merged[is.finite(ggdc_dddh_f2) & is.finite(dddh_f2_pct)]
 if (nrow(train_merged) < 2L) {
   stop("Expected at least 2 matched finite calibration pairs between --train-local-tsv and --train-bench-tsv.")
 }
 
 train_label_text <- sprintf("Calibration panel (n = %d)", nrow(train_merged))
-train_plot_dt <- train_merged[, .(
+train_plot_table <- train_merged[, .(
   ggdc_f2 = as.numeric(ggdc_dddh_f2),
   local_f2 = as.numeric(dddh_f2_pct),
   local_ci_low = if ("dddh_f2_ci_low" %in% names(train_merged)) as.numeric(dddh_f2_ci_low) else as.numeric(dddh_f2_pct),
   local_ci_high = if ("dddh_f2_ci_high" %in% names(train_merged)) as.numeric(dddh_f2_ci_high) else as.numeric(dddh_f2_pct),
   cohort_group = train_label_text
 )]
-train_plot_dt[, residual_f2 := local_f2 - ggdc_f2]
-train_stats <- compute_panel_stats(train_plot_dt$ggdc_f2, train_plot_dt$local_f2)
+train_plot_table[, residual_f2 := local_f2 - ggdc_f2]
+train_statistics <- compute_panel_statistics(train_plot_table$ggdc_f2, train_plot_table$local_f2)
 
 has_holdout <- !is.null(cli_options$`holdout-pairs-tsv`) && nzchar(cli_options$`holdout-pairs-tsv`)
-holdout_plot_dt <- NULL
-holdout_stats <- NULL
+holdout_plot_table <- NULL
+holdout_statistics <- NULL
 holdout_label_text <- NULL
 
 if (has_holdout) {
   if (!file.exists(cli_options$`holdout-pairs-tsv`)) {
     stop("Missing --holdout-pairs-tsv: ", cli_options$`holdout-pairs-tsv`)
   }
-  holdout_raw_dt <- fread(cli_options$`holdout-pairs-tsv`)
-  holdout_raw_dt <- holdout_raw_dt[is.finite(ggdc_dddh_f2) & is.finite(dddh_f2_pct)]
-  if (nrow(holdout_raw_dt) == 0L) {
+  holdout_raw_table <- fread(cli_options$`holdout-pairs-tsv`)
+  holdout_raw_table <- holdout_raw_table[is.finite(ggdc_dddh_f2) & is.finite(dddh_f2_pct)]
+  if (nrow(holdout_raw_table) == 0L) {
     stop("--holdout-pairs-tsv contains zero finite matched GGDC/local Formula 2 rows.")
   }
-  holdout_label_text <- sprintf("External holdout (n = %d)", nrow(holdout_raw_dt))
-  holdout_plot_dt <- holdout_raw_dt[, .(
+  holdout_label_text <- sprintf("External holdout (n = %d)", nrow(holdout_raw_table))
+  holdout_plot_table <- holdout_raw_table[, .(
     ggdc_f2 = as.numeric(ggdc_dddh_f2),
     local_f2 = as.numeric(dddh_f2_pct),
-    local_ci_low = if ("dddh_f2_ci_low" %in% names(holdout_raw_dt)) as.numeric(dddh_f2_ci_low) else as.numeric(dddh_f2_pct),
-    local_ci_high = if ("dddh_f2_ci_high" %in% names(holdout_raw_dt)) as.numeric(dddh_f2_ci_high) else as.numeric(dddh_f2_pct),
+    local_ci_low = if ("dddh_f2_ci_low" %in% names(holdout_raw_table)) as.numeric(dddh_f2_ci_low) else as.numeric(dddh_f2_pct),
+    local_ci_high = if ("dddh_f2_ci_high" %in% names(holdout_raw_table)) as.numeric(dddh_f2_ci_high) else as.numeric(dddh_f2_pct),
     cohort_group = holdout_label_text
   )]
-  holdout_plot_dt[, residual_f2 := local_f2 - ggdc_f2]
-  holdout_stats <- compute_panel_stats(holdout_plot_dt$ggdc_f2, holdout_plot_dt$local_f2)
-  combined_plot_dt <- rbindlist(list(train_plot_dt, holdout_plot_dt))
+  holdout_plot_table[, residual_f2 := local_f2 - ggdc_f2]
+  holdout_statistics <- compute_panel_statistics(holdout_plot_table$ggdc_f2, holdout_plot_table$local_f2)
+  combined_plot_table <- rbindlist(list(train_plot_table, holdout_plot_table))
   cohort_levels <- c(train_label_text, holdout_label_text)
   cohort_colors <- setNames(c("#0072B2", "#D55E00"), cohort_levels)
   cohort_shapes <- setNames(c(16, 18), cohort_levels)
   cohort_sizes <- setNames(c(2.15, 2.75), cohort_levels)
 } else {
-  combined_plot_dt <- copy(train_plot_dt)
+  combined_plot_table <- copy(train_plot_table)
   cohort_levels <- c(train_label_text)
   cohort_colors <- setNames(c("#0072B2"), cohort_levels)
   cohort_shapes <- setNames(c(16), cohort_levels)
   cohort_sizes <- setNames(c(2.2), cohort_levels)
 }
-combined_plot_dt[, cohort_factor := factor(cohort_group, levels = cohort_levels)]
+combined_plot_table[, cohort_factor := factor(cohort_group, levels = cohort_levels)]
 
 panel_base_theme <- theme_bw(base_size = 10.2) +
   theme(
@@ -171,33 +171,33 @@ panel_base_theme <- theme_bw(base_size = 10.2) +
   )
 
 # --- Panel A: Formula 2 dDDH% Parity + Model C.I.s ---
-parity_min_raw <- min(combined_plot_dt$ggdc_f2, combined_plot_dt$local_ci_low, na.rm = TRUE)
+parity_min_raw <- min(combined_plot_table$ggdc_f2, combined_plot_table$local_ci_low, na.rm = TRUE)
 parity_lower <- max(0.0, floor((parity_min_raw - 5.0) / 10.0) * 10.0)
 if (parity_lower > 55.0) {
   parity_lower <- 50.0
 }
 parity_upper <- 102.5
 
-parity_annot_lines <- c(
-  sprintf("Calib. (n = %d): r = %.5f", train_stats$pair_total, train_stats$pearson_r),
-  sprintf("  MAE = %.3f pp | RMSE = %.3f pp", train_stats$mae, train_stats$rmse),
+parity_annotation_lines <- c(
+  sprintf("Calib. (n = %d): r = %.6f", train_statistics$pair_total, train_statistics$pearson_r),
+  sprintf("  MAE = %.3f pp | RMSE = %.3f pp", train_statistics$mae, train_statistics$rmse),
   sprintf("  70%%: %d/%d (%.1f%%) | 79%%: %d/%d (%.1f%%)",
-          train_stats$agree_70, train_stats$pair_total, 100.0 * train_stats$agree_70 / train_stats$pair_total,
-          train_stats$agree_79, train_stats$pair_total, 100.0 * train_stats$agree_79 / train_stats$pair_total)
+          train_statistics$agree_70, train_statistics$pair_total, 100.0 * train_statistics$agree_70 / train_statistics$pair_total,
+          train_statistics$agree_79, train_statistics$pair_total, 100.0 * train_statistics$agree_79 / train_statistics$pair_total)
 )
 if (has_holdout) {
-  holdout_r_str <- if (is.finite(holdout_stats$pearson_r)) sprintf("%.5f", holdout_stats$pearson_r) else "NA"
-  parity_annot_lines <- c(
-    parity_annot_lines,
-    sprintf("Holdout (n = %d): r = %s | MAE = %.3f pp", holdout_stats$pair_total, holdout_r_str, holdout_stats$mae),
+  holdout_pearson_label <- if (is.finite(holdout_statistics$pearson_r)) sprintf("%.6f", holdout_statistics$pearson_r) else "NA"
+  parity_annotation_lines <- c(
+    parity_annotation_lines,
+    sprintf("Holdout (n = %d): r = %s | MAE = %.3f pp", holdout_statistics$pair_total, holdout_pearson_label, holdout_statistics$mae),
     sprintf("  70%%: %d/%d (%.1f%%) | 79%%: %d/%d (%.1f%%)",
-            holdout_stats$agree_70, holdout_stats$pair_total, 100.0 * holdout_stats$agree_70 / holdout_stats$pair_total,
-            holdout_stats$agree_79, holdout_stats$pair_total, 100.0 * holdout_stats$agree_79 / holdout_stats$pair_total)
+            holdout_statistics$agree_70, holdout_statistics$pair_total, 100.0 * holdout_statistics$agree_70 / holdout_statistics$pair_total,
+            holdout_statistics$agree_79, holdout_statistics$pair_total, 100.0 * holdout_statistics$agree_79 / holdout_statistics$pair_total)
   )
 }
-parity_annot_text <- paste(parity_annot_lines, collapse = "\n")
+parity_annotation_text <- paste(parity_annotation_lines, collapse = "\n")
 
-panel_a <- ggplot(combined_plot_dt, aes(x = ggdc_f2, y = local_f2)) +
+panel_a <- ggplot(combined_plot_table, aes(x = ggdc_f2, y = local_f2)) +
   geom_vline(xintercept = 70.0, linetype = "dashed", color = "#009E73", linewidth = 0.55) +
   geom_hline(yintercept = 70.0, linetype = "dashed", color = "#009E73", linewidth = 0.55) +
   geom_vline(xintercept = 79.0, linetype = "dashed", color = "#CC79A7", linewidth = 0.55) +
@@ -217,7 +217,7 @@ panel_a <- ggplot(combined_plot_dt, aes(x = ggdc_f2, y = local_f2)) +
     "label",
     x = parity_lower + 1.5,
     y = parity_upper - 1.0,
-    label = parity_annot_text,
+    label = parity_annotation_text,
     hjust = 0,
     vjust = 1,
     size = 2.55,
@@ -265,28 +265,28 @@ panel_a <- ggplot(combined_plot_dt, aes(x = ggdc_f2, y = local_f2)) +
   guides(color = guide_legend(nrow = 1L, override.aes = list(size = 2.6, linewidth = 0.5)))
 
 # --- Panel B: Bland-Altman Residuals vs. DEC-007 Envelope ---
-max_abs_resid <- max(abs(combined_plot_dt$residual_f2), abs(train_stats$loa_low), abs(train_stats$loa_high), na.rm = TRUE)
-resid_ylim <- max(3.05, ceiling((max_abs_resid * 1.32) * 2.0) / 2.0)
+max_abs_residual <- max(abs(combined_plot_table$residual_f2), abs(train_statistics$loa_low), abs(train_statistics$loa_high), na.rm = TRUE)
+residual_y_limit <- max(3.05, ceiling((max_abs_residual * 1.32) * 2.0) / 2.0)
 
-clean_zero <- function(numeric_val, tol_val = 0.0005) {
-  ifelse(is.finite(numeric_val) & abs(numeric_val) < tol_val, 0.0, numeric_val)
+snap_near_zero_to_zero <- function(numeric_value, tolerance_threshold = 0.0005) {
+  ifelse(is.finite(numeric_value) & abs(numeric_value) < tolerance_threshold, 0.0, numeric_value)
 }
 
-ba_annot_lines <- c(
-  sprintf("Calib. bias = %+.3f pp", clean_zero(train_stats$mean_bias)),
-  sprintf("95%% LoA = [%+.3f, %+.3f] pp", clean_zero(train_stats$loa_low), clean_zero(train_stats$loa_high)),
-  sprintf("Max |err| = %.3f pp", train_stats$max_abs)
+bland_altman_annotation_lines <- c(
+  sprintf("Calib. bias = %+.3f pp", snap_near_zero_to_zero(train_statistics$mean_bias)),
+  sprintf("95%% LoA = [%+.3f, %+.3f] pp", snap_near_zero_to_zero(train_statistics$loa_low), snap_near_zero_to_zero(train_statistics$loa_high)),
+  sprintf("Max |err| = %.3f pp", train_statistics$max_abs)
 )
 if (has_holdout) {
-  ba_annot_lines <- c(
-    ba_annot_lines,
-    sprintf("Holdout bias = %+.3f pp (LoA [%+.2f, %+.2f])",
-            clean_zero(holdout_stats$mean_bias), clean_zero(holdout_stats$loa_low, 0.005), clean_zero(holdout_stats$loa_high, 0.005))
+  bland_altman_annotation_lines <- c(
+    bland_altman_annotation_lines,
+    sprintf("Holdout bias = %+.3f pp (LoA [%+.2f, %+.2f] pp)",
+            snap_near_zero_to_zero(holdout_statistics$mean_bias), snap_near_zero_to_zero(holdout_statistics$loa_low, 0.005), snap_near_zero_to_zero(holdout_statistics$loa_high, 0.005))
   )
 }
-ba_annot_text <- paste(ba_annot_lines, collapse = "\n")
+bland_altman_annotation_text <- paste(bland_altman_annotation_lines, collapse = "\n")
 
-panel_b <- ggplot(combined_plot_dt, aes(x = ggdc_f2, y = residual_f2)) +
+panel_b <- ggplot(combined_plot_table, aes(x = ggdc_f2, y = residual_f2)) +
   annotate(
     "rect",
     xmin = parity_lower,
@@ -299,8 +299,8 @@ panel_b <- ggplot(combined_plot_dt, aes(x = ggdc_f2, y = residual_f2)) +
   geom_hline(yintercept = c(-2.5, 2.5), linetype = "dotted", color = "#007A59", linewidth = 0.60) +
   geom_hline(yintercept = 0.0, linetype = "solid", color = "#8C8C8C", linewidth = 0.40) +
   geom_vline(xintercept = 70.0, linetype = "dashed", color = "#BDBDBD", linewidth = 0.45) +
-  geom_hline(yintercept = train_stats$mean_bias, color = "#0072B2", linewidth = 0.65) +
-  geom_hline(yintercept = c(train_stats$loa_low, train_stats$loa_high), linetype = "dashed", color = "#0072B2", linewidth = 0.55) +
+  geom_hline(yintercept = train_statistics$mean_bias, color = "#0072B2", linewidth = 0.65) +
+  geom_hline(yintercept = c(train_statistics$loa_low, train_statistics$loa_high), linetype = "dashed", color = "#0072B2", linewidth = 0.55) +
   geom_point(
     aes(color = cohort_factor, shape = cohort_factor, size = cohort_factor),
     alpha = 0.90
@@ -308,8 +308,8 @@ panel_b <- ggplot(combined_plot_dt, aes(x = ggdc_f2, y = residual_f2)) +
   annotate(
     "label",
     x = parity_lower + 1.5,
-    y = resid_ylim * 0.95,
-    label = ba_annot_text,
+    y = residual_y_limit * 0.95,
+    label = bland_altman_annotation_text,
     hjust = 0,
     vjust = 1,
     size = 2.55,
@@ -343,7 +343,7 @@ panel_b <- ggplot(combined_plot_dt, aes(x = ggdc_f2, y = residual_f2)) +
   annotate(
     "text",
     x = 70.9,
-    y = -resid_ylim * 0.94,
+    y = -residual_y_limit * 0.94,
     label = "70% cutoff",
     hjust = 0,
     vjust = 0,
@@ -351,7 +351,7 @@ panel_b <- ggplot(combined_plot_dt, aes(x = ggdc_f2, y = residual_f2)) +
     color = "#666666"
   ) +
   scale_x_continuous(limits = c(parity_lower, parity_upper), breaks = seq(0, 100, by = 10), expand = c(0.01, 0.01)) +
-  scale_y_continuous(limits = c(-resid_ylim, resid_ylim), expand = c(0.01, 0.01)) +
+  scale_y_continuous(limits = c(-residual_y_limit, residual_y_limit), expand = c(0.01, 0.01)) +
   scale_color_manual(values = cohort_colors, name = NULL) +
   scale_shape_manual(values = cohort_shapes, name = NULL) +
   scale_size_manual(values = cohort_sizes, name = NULL) +
@@ -365,21 +365,21 @@ panel_b <- ggplot(combined_plot_dt, aes(x = ggdc_f2, y = residual_f2)) +
   guides(color = guide_legend(nrow = 1L, override.aes = list(size = 2.6)))
 
 # --- Panel C: Speed vs. Accuracy Pareto Frontier (n = 56) ---
-pareto_dt <- copy(leaderboard_dt)
-pareto_dt[, wall_sec := pmax(as.numeric(wall_clock_ms) / 1000.0, 1e-3)]
-pareto_dt[, mae_plot := pmax(as.numeric(d4_mae), 1e-6)]
+pareto_table <- copy(leaderboard_table)
+pareto_table[, wall_sec := pmax(as.numeric(wall_clock_ms) / 1000.0, 1e-3)]
+pareto_table[, mae_plot := pmax(as.numeric(d4_mae), 1e-6)]
 
-if (!("is_pareto_optimal_d4" %in% names(pareto_dt))) {
-  pareto_flags <- logical(nrow(pareto_dt))
-  for (row_idx in seq_len(nrow(pareto_dt))) {
-    dominated_mask <- (pareto_dt$wall_sec <= pareto_dt$wall_sec[row_idx]) &
-      (pareto_dt$mae_plot <= pareto_dt$mae_plot[row_idx]) &
-      ((pareto_dt$wall_sec < pareto_dt$wall_sec[row_idx]) | (pareto_dt$mae_plot < pareto_dt$mae_plot[row_idx]))
-    pareto_flags[row_idx] <- !any(dominated_mask)
+if (!("is_pareto_optimal_d4" %in% names(pareto_table))) {
+  pareto_flags <- logical(nrow(pareto_table))
+  for (row_index in seq_len(nrow(pareto_table))) {
+    dominated_mask <- (pareto_table$wall_sec <= pareto_table$wall_sec[row_index]) &
+      (pareto_table$mae_plot <= pareto_table$mae_plot[row_index]) &
+      ((pareto_table$wall_sec < pareto_table$wall_sec[row_index]) | (pareto_table$mae_plot < pareto_table$mae_plot[row_index]))
+    pareto_flags[row_index] <- !any(dominated_mask)
   }
-  pareto_dt[, is_pareto_optimal_d4 := pareto_flags]
+  pareto_table[, is_pareto_optimal_d4 := pareto_flags]
 } else {
-  pareto_dt[, is_pareto_optimal_d4 := as.logical(is_pareto_optimal_d4)]
+  pareto_table[, is_pareto_optimal_d4 := as.logical(is_pareto_optimal_d4)]
 }
 
 short_label_map <- c(
@@ -393,20 +393,20 @@ short_label_map <- c(
   engine_nucmer = "nucmer\n(MUMmer4)"
 )
 
-pareto_dt[, display_name := ifelse(
+pareto_table[, display_name := ifelse(
   profile_name %in% names(short_label_map),
   short_label_map[profile_name],
   gsub("_", " ", profile_name)
 )]
 
-pareto_dt[, tier_label := ifelse(
+pareto_table[, tier_label := ifelse(
   profile_name == "w38_btop_query_only_aln_len_dust_no",
   "Default (--preset ggdc3)",
   ifelse(is_pareto_optimal_d4, "Pareto-optimal", "Dominated")
 )]
 tier_levels <- c("Default (--preset ggdc3)", "Pareto-optimal", "Dominated")
-present_tiers <- tier_levels[tier_levels %in% pareto_dt$tier_label]
-pareto_dt[, tier_factor := factor(tier_label, levels = present_tiers)]
+present_tiers <- tier_levels[tier_levels %in% pareto_table$tier_label]
+pareto_table[, tier_factor := factor(tier_label, levels = present_tiers)]
 
 tier_colors <- c(
   "Default (--preset ggdc3)" = "#D55E00",
@@ -425,7 +425,7 @@ tier_sizes <- c(
 )[present_tiers]
 
 # Deterministic label placement multipliers for the 8 n=56 benchmark profiles (generic fallback otherwise)
-x_mult_map <- c(
+x_label_multiplier_map <- c(
   w38_btop_query_only_aln_len_dust_no = 1.07,
   w38_btop_exact_aln_len_dust_soft = 1.08,
   w38_btop_exact_aln_len_dust_no = 0.93,
@@ -435,7 +435,7 @@ x_mult_map <- c(
   w38_btop_exact_mean_dust_no = 0.93,
   engine_nucmer = 0.94
 )
-y_mult_map <- c(
+y_label_multiplier_map <- c(
   w38_btop_query_only_aln_len_dust_no = 0.92,
   w38_btop_exact_aln_len_dust_soft = 1.24,
   w38_btop_exact_aln_len_dust_no = 0.78,
@@ -445,7 +445,7 @@ y_mult_map <- c(
   w38_btop_exact_mean_dust_no = 1.28,
   engine_nucmer = 0.72
 )
-hjust_map <- c(
+label_hjust_map <- c(
   w38_btop_query_only_aln_len_dust_no = 0.0,
   w38_btop_exact_aln_len_dust_soft = 0.0,
   w38_btop_exact_aln_len_dust_no = 1.0,
@@ -456,19 +456,19 @@ hjust_map <- c(
   engine_nucmer = 1.0
 )
 
-pareto_dt[, label_x := wall_sec * ifelse(profile_name %in% names(x_mult_map), x_mult_map[profile_name], 1.0)]
-pareto_dt[, label_y := mae_plot * ifelse(profile_name %in% names(y_mult_map), y_mult_map[profile_name], 1.22)]
-pareto_dt[, label_hjust := ifelse(profile_name %in% names(hjust_map), hjust_map[profile_name], 0.5)]
+pareto_table[, label_x := wall_sec * ifelse(profile_name %in% names(x_label_multiplier_map), x_label_multiplier_map[profile_name], 1.0)]
+pareto_table[, label_y := mae_plot * ifelse(profile_name %in% names(y_label_multiplier_map), y_label_multiplier_map[profile_name], 1.22)]
+pareto_table[, label_hjust := ifelse(profile_name %in% names(label_hjust_map), label_hjust_map[profile_name], 0.5)]
 
-frontier_line_dt <- pareto_dt[is_pareto_optimal_d4 == TRUE]
-setorder(frontier_line_dt, wall_sec, mae_plot)
+frontier_line_table <- pareto_table[is_pareto_optimal_d4 == TRUE]
+setorder(frontier_line_table, wall_sec, mae_plot)
 
-wall_min_plot <- min(pareto_dt$wall_sec, pareto_dt$label_x) * 0.56
-wall_max_plot <- max(pareto_dt$wall_sec, pareto_dt$label_x) * 1.25
-mae_min_plot <- min(pareto_dt$mae_plot, 0.002) * 0.52
-mae_max_plot <- max(pareto_dt$mae_plot, 0.002) * 1.75
+wall_min_plot <- min(pareto_table$wall_sec, pareto_table$label_x) * 0.56
+wall_max_plot <- max(pareto_table$wall_sec, pareto_table$label_x) * 1.25
+mae_min_plot <- min(pareto_table$mae_plot, 0.002) * 0.52
+mae_max_plot <- max(pareto_table$mae_plot, 0.002) * 1.75
 
-panel_c <- ggplot(pareto_dt, aes(x = wall_sec, y = mae_plot)) +
+panel_c <- ggplot(pareto_table, aes(x = wall_sec, y = mae_plot)) +
   geom_hline(yintercept = 0.002, linetype = "dashed", color = "#007A59", linewidth = 0.62) +
   annotate(
     "text",
@@ -482,10 +482,10 @@ panel_c <- ggplot(pareto_dt, aes(x = wall_sec, y = mae_plot)) +
     color = "#007A59"
   )
 
-if (nrow(frontier_line_dt) >= 2L) {
+if (nrow(frontier_line_table) >= 2L) {
   panel_c <- panel_c +
     geom_line(
-      data = frontier_line_dt,
+      data = frontier_line_table,
       aes(x = wall_sec, y = mae_plot),
       inherit.aes = FALSE,
       color = "#0072B2",
@@ -525,7 +525,7 @@ panel_c <- panel_c +
   scale_shape_manual(values = tier_shapes, name = NULL) +
   scale_size_manual(values = tier_sizes, name = NULL) +
   labs(
-    title = sprintf("C   Speed vs. Accuracy Pareto (%d profiles)", nrow(pareto_dt)),
+    title = sprintf("C   Speed vs. Accuracy Pareto (%d profiles)", nrow(pareto_table)),
     subtitle = "Wall time (--jobs 18) vs. GGDC 3.0 Formula 2 d4 MAE (log-log)",
     x = "Wall-Clock Time (s)",
     y = "Formula 2 d4 MAE vs. GGDC 3.0"
@@ -535,10 +535,10 @@ panel_c <- panel_c +
 
 main_title_text <- if (has_holdout) {
   sprintf("GGDC 3.0 Empirical Validation (Calibration n = %d + External Holdout n = %d)",
-          train_stats$pair_total, holdout_stats$pair_total)
+          train_statistics$pair_total, holdout_statistics$pair_total)
 } else {
   sprintf("GGDC 3.0 Empirical Validation Across %d Stratified Bacterial Genome Pairs",
-          train_stats$pair_total)
+          train_statistics$pair_total)
 }
 main_subtitle_text <- "Default --preset ggdc3 (blastn, word-size 38, aln_len, btop_query_only, dust no, soft-masking false) with native log-distance GLM (GGDC3_VALIDATED_N56)"
 
@@ -592,7 +592,7 @@ cat(sprintf(
   "[plot_ggdc_validation.R] Wrote figure -> %s & %s (calib_n=%d%s, profiles=%d)\n",
   cli_options$`out-pdf`,
   cli_options$`out-png`,
-  train_stats$pair_total,
-  if (has_holdout) sprintf(", holdout_n=%d", holdout_stats$pair_total) else "",
-  nrow(pareto_dt)
+  train_statistics$pair_total,
+  if (has_holdout) sprintf(", holdout_n=%d", holdout_statistics$pair_total) else "",
+  nrow(pareto_table)
 ))

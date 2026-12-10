@@ -17,18 +17,18 @@ def strip_jinja_lines(raw_text):
             variables[set_match.group(1)] = set_match.group(2)
             continue
         substituted = raw_line
-        for var_key, var_val in variables.items():
-            substituted = substituted.replace("{{ " + var_key + " }}", var_val)
-            substituted = substituted.replace("{{ " + var_key + "|lower }}", var_val.lower())
+        for variable_key, variable_value in variables.items():
+            substituted = substituted.replace("{{ " + variable_key + " }}", variable_value)
+            substituted = substituted.replace("{{ " + variable_key + "|lower }}", variable_value.lower())
         cleaned_lines.append(substituted)
     return variables, "\n".join(cleaned_lines)
 
 
-def check_recipe(recipe_path_str):
+def check_recipe(recipe_path_string):
     """Validate required Bioconda sections, fields, placeholders, and zero-R runtime."""
-    recipe_path = pathlib.Path(recipe_path_str)
+    recipe_path = pathlib.Path(recipe_path_string)
     if not recipe_path.is_file():
-        return [f"Missing recipe file: {recipe_path_str}"]
+        return [f"Missing recipe file: {recipe_path_string}"]
 
     raw_text = recipe_path.read_text(encoding="utf-8")
     errors = []
@@ -80,7 +80,7 @@ def check_recipe(recipe_path_str):
     if errors:
         return errors
 
-    def section_text(section_key):
+    def get_section_text(section_key):
         return "\n".join(top_level_sections[section_key])
 
     checks = [
@@ -108,11 +108,11 @@ def check_recipe(recipe_path_str):
         ("extra", r"(?m)^\s{2}recipe-maintainers:\s*$", "extra.recipe-maintainers is required"),
         ("extra", r"(?m)^\s{4}-\s*kadutrufen\s*$", "extra.recipe-maintainers must list kadutrufen"),
     ]
-    for section_key, pattern_str, message_text in checks:
-        if not re.search(pattern_str, section_text(section_key)):
+    for section_key, pattern_regex, message_text in checks:
+        if not re.search(pattern_regex, get_section_text(section_key)):
             errors.append(f"Schema failure: {message_text}.")
 
-    if re.search(r"(?m)^\s{4}-\s*r-(base|data\.table|optparse|jsonlite)\b", section_text("requirements")):
+    if re.search(r"(?m)^\s{4}-\s*r-(base|data\.table|optparse|jsonlite)\b", get_section_text("requirements")):
         errors.append("Zero-R runtime violation: Bioconda requirements must not pull R packages.")
 
     return errors

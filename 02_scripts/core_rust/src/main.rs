@@ -24,7 +24,7 @@ use blast_aligner::{
     ensure_staged_canonical_fasta, ensure_staged_genome, query_binary_version, resolve_tool_binary,
     stream_blastn_directional, BlastConfig, StagedGenome,
 };
-use fasta_parser::{parse_fasta_qc, unordered_pair_id, GenomeQualityControl};
+use fasta_parser::{parse_fasta_quality_control, compute_unordered_pair_id, GenomeQualityControl};
 use hsp_trimming::{
     compute_gbdp_bootstrap, compute_gbdp_distances, resolve_overlaps, HspLengthMetric, HspRecord,
     TrimMode,
@@ -221,24 +221,24 @@ enum AlignmentBackend {
 }
 
 impl AlignmentBackend {
-    fn engine_tag(&self) -> String {
+    fn format_engine_tag(&self) -> String {
         match self {
             AlignmentBackend::Blast(blast_config) => format!("blastn:{}", blast_config.task),
             AlignmentBackend::Nucmer(_mummer_config) => "nucmer:maxmatch".to_string(),
         }
     }
 
-    fn effective_trim_mode_str(&self) -> &'static str {
+    fn resolve_effective_trim_mode_label(&self) -> &'static str {
         match self {
             AlignmentBackend::Blast(blast_config) => blast_config.trim_mode.as_str(),
-            AlignmentBackend::Nucmer(mummer_config) => mummer_config.effective_trim_mode().as_str(),
+            AlignmentBackend::Nucmer(mummer_config) => mummer_config.resolve_effective_trim_mode().as_str(),
         }
     }
 
-    fn parameter_hash(&self) -> String {
+    fn compute_parameter_hash(&self) -> String {
         match self {
-            AlignmentBackend::Blast(blast_config) => blast_config.parameter_hash(),
-            AlignmentBackend::Nucmer(mummer_config) => mummer_config.parameter_hash(),
+            AlignmentBackend::Blast(blast_config) => blast_config.compute_parameter_hash(),
+            AlignmentBackend::Nucmer(mummer_config) => mummer_config.compute_parameter_hash(),
         }
     }
 
@@ -401,9 +401,9 @@ fn build_prefiltered_row(
         coverage_ref: None,
         mean_coverage: None,
         hsp_identity_percentage: None,
-        alignment_engine: alignment_backend.engine_tag(),
-        trim_mode: alignment_backend.effective_trim_mode_str().to_string(),
-        parameter_hash: alignment_backend.parameter_hash(),
+        alignment_engine: alignment_backend.format_engine_tag(),
+        trim_mode: alignment_backend.resolve_effective_trim_mode_label().to_string(),
+        parameter_hash: alignment_backend.compute_parameter_hash(),
         cache_hit: false,
         status: prefilter_status.to_string(),
         qc_flags,
@@ -424,19 +424,19 @@ fn sort_task_queue_lpt<LenLookup>(
     LenLookup: Fn(&str) -> u64,
 {
     task_queue.sort_by(|left_task, right_task| {
-        let left_first_len = genome_length_lookup(&left_task.1) as u128;
-        let left_second_len = genome_length_lookup(&left_task.2) as u128;
-        let left_sum_len = left_first_len + left_second_len;
-        let left_max_len = left_first_len.max(left_second_len);
+        let left_first_length = genome_length_lookup(&left_task.1) as u128;
+        let left_second_length = genome_length_lookup(&left_task.2) as u128;
+        let left_sum_length = left_first_length + left_second_length;
+        let left_max_length = left_first_length.max(left_second_length);
 
-        let right_first_len = genome_length_lookup(&right_task.1) as u128;
-        let right_second_len = genome_length_lookup(&right_task.2) as u128;
-        let right_sum_len = right_first_len + right_second_len;
-        let right_max_len = right_first_len.max(right_second_len);
+        let right_first_length = genome_length_lookup(&right_task.1) as u128;
+        let right_second_length = genome_length_lookup(&right_task.2) as u128;
+        let right_sum_length = right_first_length + right_second_length;
+        let right_max_length = right_first_length.max(right_second_length);
 
-        right_sum_len
-            .cmp(&left_sum_len)
-            .then_with(|| right_max_len.cmp(&left_max_len))
+        right_sum_length
+            .cmp(&left_sum_length)
+            .then_with(|| right_max_length.cmp(&left_max_length))
             .then_with(|| left_task.0.cmp(&right_task.0))
     });
 }
@@ -460,7 +460,7 @@ fn evaluate_pairs(
             let canonical_path =
                 fs::canonicalize(input_path).unwrap_or_else(|_| input_path.clone());
             if !path_to_qc.contains_key(&canonical_path) {
-                let genome_qc = parse_fasta_qc(input_path)?;
+                let genome_qc = parse_fasta_quality_control(input_path)?;
                 path_to_qc.insert(canonical_path, genome_qc);
             }
         }
@@ -477,7 +477,7 @@ fn evaluate_pairs(
         let query_qc = path_to_qc.get(&canonical_query_path).unwrap();
         let reference_qc = path_to_qc.get(&canonical_reference_path).unwrap();
         let pair_identifier =
-            unordered_pair_id(&query_qc.genome_sha256, &reference_qc.genome_sha256);
+            compute_unordered_pair_id(&query_qc.genome_sha256, &reference_qc.genome_sha256);
         pair_tasks.push(PairTaskSpec {
             pair_identifier,
             canonical_query_path,
@@ -528,7 +528,7 @@ fn evaluate_pairs(
         HashMap::new()
     };
 
-    let parameter_hash = alignment_backend.parameter_hash();
+    let parameter_hash = alignment_backend.compute_parameter_hash();
 
     let mut uncached_tasks: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut cached_results: HashMap<String, (CachedPairRecord, bool)> = HashMap::new();
@@ -712,8 +712,8 @@ fn evaluate_pairs(
         let next_task_cursor = AtomicUsize::new(0);
         let results_mutex: Mutex<Vec<PairWorkerOutput>> = Mutex::new(Vec::new());
         let error_mutex: Mutex<Option<String>> = Mutex::new(None);
-        let engine_tag = alignment_backend.engine_tag();
-        let trim_mode_tag = alignment_backend.effective_trim_mode_str().to_string();
+        let engine_tag = alignment_backend.format_engine_tag();
+        let trim_mode_tag = alignment_backend.resolve_effective_trim_mode_label().to_string();
 
         thread::scope(|thread_scope| {
             for _worker_index in 0..active_workers {
@@ -1443,8 +1443,8 @@ fn run_cli() -> Result<(), String> {
 
     let calibration_model = if calibrate_enabled {
         let loaded_model = match &calibrate_json_path {
-            Some(custom_json_path) => calibration::CalibrationModel::from_json_path(custom_json_path)?,
-            None => calibration::CalibrationModel::embedded()?,
+            Some(custom_json_path) => calibration::CalibrationModel::load_from_json_path(custom_json_path)?,
+            None => calibration::CalibrationModel::load_embedded()?,
         };
         Some(loaded_model)
     } else {

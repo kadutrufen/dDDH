@@ -80,27 +80,27 @@ exponent_rows <- lapply(track_order_levels, function(track_id) {
   if (nrow(fit_subset) < 2L) {
     fit_subset <- scaling_data[track == track_id & wall_clock_sec > 0]
   }
-  alpha_val <- NA_real_
-  r2_val <- NA_real_
+  alpha_estimate <- NA_real_
+  r_squared_estimate <- NA_real_
   if (nrow(fit_subset) >= 2L) {
     power_model <- lm(log(wall_clock_sec) ~ log(n_genomes), data = fit_subset)
-    alpha_val <- unname(coef(power_model)[["log(n_genomes)"]])
-    r2_val <- summary(power_model)$r.squared
+    alpha_estimate <- unname(coef(power_model)[["log(n_genomes)"]])
+    r_squared_estimate <- summary(power_model)$r.squared
   }
   data.table(
     track = track_id,
     short_name = track_facet_map[track_id],
-    alpha = alpha_val,
-    r_squared = r2_val
+    alpha = alpha_estimate,
+    r_squared = r_squared_estimate
   )
 })
-exponent_dt <- rbindlist(exponent_rows)
+exponent_table <- rbindlist(exponent_rows)
 exponent_text <- paste(
   sprintf(
     "%s: alpha = %.2f (R2=%.3f)",
     c("Microbact. prefilt.", "Microbact. all-pairs", "Streptomyces prefilt.", "Streptomyces all-pairs"),
-    exponent_dt$alpha,
-    exponent_dt$r_squared
+    exponent_table$alpha,
+    exponent_table$r_squared
   ),
   collapse = "\n"
 )
@@ -113,27 +113,27 @@ anchor_wall <- if (nrow(anchor_n16) == 1L) {
   max(scaling_data[n_genomes == min(n_genomes)]$wall_clock_sec) * 1.45
 }
 anchor_size <- if (nrow(anchor_n16) == 1L) 16.0 else min(scaling_data$n_genomes)
-x_ref_grid <- sort(unique(scaling_data$n_genomes))
-ref_curve_dt <- data.table(
-  n_genomes = x_ref_grid,
-  wall_clock_sec = anchor_wall * (x_ref_grid / anchor_size)^2
+x_reference_grid <- sort(unique(scaling_data$n_genomes))
+reference_curve_table <- data.table(
+  n_genomes = x_reference_grid,
+  wall_clock_sec = anchor_wall * (x_reference_grid / anchor_size)^2
 )
 
 # Compute speedup brackets at max N (normally 128)
-max_n_val <- max(scaling_data$n_genomes)
-build_speedup_callout <- function(cohort_prefix, cohort_short, x_offset_mult, bracket_color) {
-  pref_row <- scaling_data[track == paste0(cohort_prefix, "_prefiltered") & n_genomes == max_n_val]
-  unpf_row <- scaling_data[track == paste0(cohort_prefix, "_unprefiltered") & n_genomes == max_n_val]
-  if (nrow(pref_row) != 1L || nrow(unpf_row) != 1L) {
+max_genome_count <- max(scaling_data$n_genomes)
+build_speedup_callout <- function(cohort_prefix, cohort_short, x_offset_multiplier, bracket_color) {
+  prefiltered_row <- scaling_data[track == paste0(cohort_prefix, "_prefiltered") & n_genomes == max_genome_count]
+  unprefiltered_row <- scaling_data[track == paste0(cohort_prefix, "_unprefiltered") & n_genomes == max_genome_count]
+  if (nrow(prefiltered_row) != 1L || nrow(unprefiltered_row) != 1L) {
     return(NULL)
   }
-  y_low <- pref_row$wall_clock_sec[1L]
-  y_high <- unpf_row$wall_clock_sec[1L]
+  y_low <- prefiltered_row$wall_clock_sec[1L]
+  y_high <- unprefiltered_row$wall_clock_sec[1L]
   speedup_ratio <- y_high / y_low
   data.table(
     cohort = cohort_short,
-    x_bracket = max_n_val * x_offset_mult,
-    x_label = max_n_val * (x_offset_mult + 0.08),
+    x_bracket = max_genome_count * x_offset_multiplier,
+    x_label = max_genome_count * (x_offset_multiplier + 0.08),
     y_low = y_low,
     y_high = y_high,
     y_mid = sqrt(y_low * y_high),
@@ -141,12 +141,12 @@ build_speedup_callout <- function(cohort_prefix, cohort_short, x_offset_mult, br
     label_text = sprintf("%s\n%.2fx faster\n(%.1fs vs %.1fs)", cohort_short, speedup_ratio, y_low, y_high)
   )
 }
-callout_mb <- build_speedup_callout("microbacterium", "Microbact.", 1.12, "#0072B2")
-callout_st <- build_speedup_callout("streptomyces", "Strepto.", 1.12, "#D55E00")
-callout_dt <- rbindlist(Filter(Negate(is.null), list(callout_mb, callout_st)))
+callout_microbacterium <- build_speedup_callout("microbacterium", "Microbact.", 1.12, "#0072B2")
+callout_streptomyces <- build_speedup_callout("streptomyces", "Strepto.", 1.12, "#D55E00")
+callout_table <- rbindlist(Filter(Negate(is.null), list(callout_microbacterium, callout_streptomyces)))
 
-y_min_plot <- min(scaling_data$wall_clock_sec, ref_curve_dt$wall_clock_sec) * 0.7
-y_max_plot <- max(scaling_data$wall_clock_sec, ref_curve_dt$wall_clock_sec) * 1.95
+y_min_limit <- min(scaling_data$wall_clock_sec, reference_curve_table$wall_clock_sec) * 0.7
+y_max_limit <- max(scaling_data$wall_clock_sec, reference_curve_table$wall_clock_sec) * 1.95
 
 panel_base_theme <- theme_bw(base_size = 10.5) +
   theme(
@@ -167,7 +167,7 @@ panel_base_theme <- theme_bw(base_size = 10.5) +
 # --- Panel A: Wall-Clock Scaling (log-log) ---
 panel_a <- ggplot(scaling_data, aes(x = n_genomes, y = wall_clock_sec)) +
   geom_line(
-    data = ref_curve_dt,
+    data = reference_curve_table,
     aes(x = n_genomes, y = wall_clock_sec),
     inherit.aes = FALSE,
     linetype = "dotted",
@@ -185,7 +185,7 @@ panel_a <- ggplot(scaling_data, aes(x = n_genomes, y = wall_clock_sec)) +
   annotate(
     "text",
     x = min(scaling_data$n_genomes),
-    y = y_max_plot * 0.96,
+    y = y_max_limit * 0.96,
     label = paste0("Power-law fit (N >= 16):\n", exponent_text),
     hjust = 0,
     vjust = 1,
@@ -195,8 +195,8 @@ panel_a <- ggplot(scaling_data, aes(x = n_genomes, y = wall_clock_sec)) +
   ) +
   annotate(
     "text",
-    x = max_n_val * 0.92,
-    y = tail(ref_curve_dt$wall_clock_sec, 1L) * 1.15,
+    x = max_genome_count * 0.92,
+    y = tail(reference_curve_table$wall_clock_sec, 1L) * 1.15,
     label = "O(N^2) ref.",
     hjust = 1,
     vjust = 0,
@@ -205,9 +205,9 @@ panel_a <- ggplot(scaling_data, aes(x = n_genomes, y = wall_clock_sec)) +
     color = "#555555"
   )
 
-if (nrow(callout_dt) > 0L) {
-  for (row_index in seq_len(nrow(callout_dt))) {
-    callout_row <- callout_dt[row_index]
+if (nrow(callout_table) > 0L) {
+  for (row_index in seq_len(nrow(callout_table))) {
+    callout_row <- callout_table[row_index]
     panel_a <- panel_a +
       annotate(
         "segment",
@@ -240,7 +240,7 @@ panel_a <- panel_a +
     expand = expansion(mult = c(0.05, 0.42))
   ) +
   scale_y_log10(
-    limits = c(y_min_plot, y_max_plot),
+    limits = c(y_min_limit, y_max_limit),
     breaks = c(0.1, 0.5, 1, 5, 10, 50, 100, 500, 1000, 5000, 10000),
     labels = label_number(drop0trailing = TRUE)
   ) +
@@ -269,19 +269,19 @@ panel_a <- panel_a +
   )
 
 # --- Panel B: Wall-Equivalent Pipeline Phase Share ---
-phase_dt <- copy(scaling_data)
-phase_dt[, pre_pool_raw_sec := (fasta_qc_ms + skani_ms + makedb_ms) / 1000.0]
-phase_dt[, pre_pool_scale := ifelse(pre_pool_raw_sec > wall_clock_sec & pre_pool_raw_sec > 0, wall_clock_sec / pre_pool_raw_sec, 1.0)]
-phase_dt[, qc_wall_sec := (fasta_qc_ms / 1000.0) * pre_pool_scale]
-phase_dt[, skani_wall_sec := (skani_ms / 1000.0) * pre_pool_scale]
-phase_dt[, makedb_wall_sec := (makedb_ms / 1000.0) * pre_pool_scale]
-phase_dt[, pool_wall_sec := pmax(wall_clock_sec - (qc_wall_sec + skani_wall_sec + makedb_wall_sec), 0.0)]
-phase_dt[, worker_sum_ms := pmax(align_ms_sum + hsp_trim_ms_sum + bootstrap_ms_sum, 1.0)]
-phase_dt[, blastn_wall_sec := pool_wall_sec * (align_ms_sum / worker_sum_ms)]
-phase_dt[, rust_wall_sec := pool_wall_sec * ((hsp_trim_ms_sum + bootstrap_ms_sum) / worker_sum_ms)]
+phase_table <- copy(scaling_data)
+phase_table[, pre_pool_raw_sec := (fasta_qc_ms + skani_ms + makedb_ms) / 1000.0]
+phase_table[, pre_pool_scale := ifelse(pre_pool_raw_sec > wall_clock_sec & pre_pool_raw_sec > 0, wall_clock_sec / pre_pool_raw_sec, 1.0)]
+phase_table[, qc_wall_sec := (fasta_qc_ms / 1000.0) * pre_pool_scale]
+phase_table[, skani_wall_sec := (skani_ms / 1000.0) * pre_pool_scale]
+phase_table[, makedb_wall_sec := (makedb_ms / 1000.0) * pre_pool_scale]
+phase_table[, pool_wall_sec := pmax(wall_clock_sec - (qc_wall_sec + skani_wall_sec + makedb_wall_sec), 0.0)]
+phase_table[, worker_sum_ms := pmax(align_ms_sum + hsp_trim_ms_sum + bootstrap_ms_sum, 1.0)]
+phase_table[, blastn_wall_sec := pool_wall_sec * (align_ms_sum / worker_sum_ms)]
+phase_table[, rust_wall_sec := pool_wall_sec * ((hsp_trim_ms_sum + bootstrap_ms_sum) / worker_sum_ms)]
 
 phase_long <- melt(
-  phase_dt,
+  phase_table,
   id.vars = c("facet_label", "n_genomes", "wall_clock_sec"),
   measure.vars = c("qc_wall_sec", "skani_wall_sec", "makedb_wall_sec", "rust_wall_sec", "blastn_wall_sec"),
   variable.name = "phase_var",
@@ -335,31 +335,31 @@ panel_b <- ggplot(phase_long, aes(x = n_factor, y = share_pct, fill = phase_labe
 
 # --- Panel C: Peak Memory (RSS) Scaling ---
 has_ram_overlay <- !is.null(cli_options$`ram-comparison-tsv`) && nzchar(cli_options$`ram-comparison-tsv`)
-ram_overlay_dt <- NULL
+ram_overlay_table <- NULL
 if (has_ram_overlay) {
   if (!file.exists(cli_options$`ram-comparison-tsv`)) {
     stop("Missing --ram-comparison-tsv: ", cli_options$`ram-comparison-tsv`)
   }
-  ram_overlay_dt <- fread(cli_options$`ram-comparison-tsv`)
-  required_ram_cols <- c("track", "n_genomes", "peak_rss_before_mb", "peak_rss_after_mb", "rss_reduction_pct")
-  missing_ram_cols <- setdiff(required_ram_cols, names(ram_overlay_dt))
-  if (length(missing_ram_cols) > 0L) {
-    stop("Missing columns in --ram-comparison-tsv: ", paste(missing_ram_cols, collapse = ", "))
+  ram_overlay_table <- fread(cli_options$`ram-comparison-tsv`)
+  required_ram_columns <- c("track", "n_genomes", "peak_rss_before_mb", "peak_rss_after_mb", "rss_reduction_pct")
+  missing_ram_columns <- setdiff(required_ram_columns, names(ram_overlay_table))
+  if (length(missing_ram_columns) > 0L) {
+    stop("Missing columns in --ram-comparison-tsv: ", paste(missing_ram_columns, collapse = ", "))
   }
-  ram_overlay_dt[, cohort_color := ifelse(grepl("^microbacterium", track), "#0072B2", "#D55E00")]
-  ram_overlay_dt[, short_cohort := ifelse(grepl("^microbacterium", track), "Microbact.", "Strepto.")]
-  setorder(ram_overlay_dt, track, n_genomes)
+  ram_overlay_table[, cohort_color := ifelse(grepl("^microbacterium", track), "#0072B2", "#D55E00")]
+  ram_overlay_table[, short_cohort := ifelse(grepl("^microbacterium", track), "Microbact.", "Strepto.")]
+  setorder(ram_overlay_table, track, n_genomes)
 }
 
 peak_rss_max <- max(
-  c(scaling_data$peak_rss_mb, if (has_ram_overlay) ram_overlay_dt$peak_rss_after_mb else numeric(0)),
+  c(scaling_data$peak_rss_mb, if (has_ram_overlay) ram_overlay_table$peak_rss_after_mb else numeric(0)),
   na.rm = TRUE
 )
 peak_row <- scaling_data[which.max(peak_rss_mb)]
 
 if (has_ram_overlay) {
-  pre_rss_dt <- copy(scaling_data)
-  pre_rss_dt[, series_label := ifelse(
+  pre_rss_table <- copy(scaling_data)
+  pre_rss_table[, series_label := ifelse(
     grepl("^microbacterium", track),
     ifelse(grepl("_prefiltered$", track),
            "Microbact. pre-refactor (prefilt.)",
@@ -368,7 +368,7 @@ if (has_ram_overlay) {
            "Strepto. pre-refactor (prefilt.)",
            "Strepto. pre-refactor (all-pairs)")
   )]
-  post_rss_dt <- ram_overlay_dt[, .(
+  post_rss_table <- ram_overlay_table[, .(
     track = track,
     n_genomes = as.numeric(n_genomes),
     peak_rss_mb = as.numeric(peak_rss_after_mb),
@@ -386,11 +386,11 @@ if (has_ram_overlay) {
     "Microbact. pre-refactor (prefilt.)",
     "Microbact. zero-retention (prefilt.)"
   )
-  rss_plot_dt <- rbindlist(list(
-    pre_rss_dt[, .(track, n_genomes = as.numeric(n_genomes), peak_rss_mb = as.numeric(peak_rss_mb), series_label)],
-    post_rss_dt
+  rss_plot_table <- rbindlist(list(
+    pre_rss_table[, .(track, n_genomes = as.numeric(n_genomes), peak_rss_mb = as.numeric(peak_rss_mb), series_label)],
+    post_rss_table
   ))
-  rss_plot_dt[, series_factor := factor(series_label, levels = rss_series_levels)]
+  rss_plot_table[, series_factor := factor(series_label, levels = rss_series_levels)]
   rss_series_colors <- c(
     "Strepto. pre-refactor (all-pairs)" = "#E8A47C",
     "Strepto. pre-refactor (prefilt.)" = "#E08754",
@@ -424,7 +424,7 @@ if (has_ram_overlay) {
     "Microbact. zero-retention (prefilt.)" = 3.2
   )
 
-  panel_c <- ggplot(rss_plot_dt, aes(x = n_genomes, y = peak_rss_mb)) +
+  panel_c <- ggplot(rss_plot_table, aes(x = n_genomes, y = peak_rss_mb)) +
     geom_line(
       aes(color = series_factor, linetype = series_factor, group = series_factor),
       linewidth = 0.85
@@ -433,17 +433,17 @@ if (has_ram_overlay) {
       aes(color = series_factor, shape = series_factor, size = series_factor)
     )
 
-  max_overlay_n <- max(ram_overlay_dt$n_genomes)
-  arrow_rows <- ram_overlay_dt[n_genomes == max_overlay_n]
-  for (arrow_idx in seq_len(nrow(arrow_rows))) {
-    arrow_entry <- arrow_rows[arrow_idx]
-    x_shift_mult <- if (grepl("^strepto", arrow_entry$track)) 1.12 else 1.24
+  max_overlay_genomes <- max(ram_overlay_table$n_genomes)
+  arrow_rows <- ram_overlay_table[n_genomes == max_overlay_genomes]
+  for (arrow_index in seq_len(nrow(arrow_rows))) {
+    arrow_entry <- arrow_rows[arrow_index]
+    x_shift_multiplier <- if (grepl("^strepto", arrow_entry$track)) 1.12 else 1.24
     y_mid_linear <- 0.5 * (arrow_entry$peak_rss_before_mb + arrow_entry$peak_rss_after_mb)
     panel_c <- panel_c +
       annotate(
         "segment",
-        x = arrow_entry$n_genomes * x_shift_mult,
-        xend = arrow_entry$n_genomes * x_shift_mult,
+        x = arrow_entry$n_genomes * x_shift_multiplier,
+        xend = arrow_entry$n_genomes * x_shift_multiplier,
         y = arrow_entry$peak_rss_before_mb,
         yend = arrow_entry$peak_rss_after_mb,
         color = arrow_entry$cohort_color,
@@ -452,7 +452,7 @@ if (has_ram_overlay) {
       ) +
       annotate(
         "text",
-        x = arrow_entry$n_genomes * (x_shift_mult + 0.08),
+        x = arrow_entry$n_genomes * (x_shift_multiplier + 0.08),
         y = y_mid_linear,
         label = sprintf("-%0.1f%%\n(%.0f MB)", arrow_entry$rss_reduction_pct, arrow_entry$peak_rss_after_mb),
         hjust = 0,
@@ -466,9 +466,9 @@ if (has_ram_overlay) {
 
   reduction_range <- range(arrow_rows$rss_reduction_pct, na.rm = TRUE)
   ram_subtitle_text <- if (length(unique(round(reduction_range, 1L))) == 1L) {
-    sprintf("Zero-retention streaming cuts N = %d RSS by %.1f%%", max_overlay_n, reduction_range[1L])
+    sprintf("Zero-retention streaming cuts N = %d RSS by %.1f%%", max_overlay_genomes, reduction_range[1L])
   } else {
-    sprintf("Zero-retention streaming cuts N = %d RSS by %.1f%%-%.1f%%", max_overlay_n, reduction_range[1L], reduction_range[2L])
+    sprintf("Zero-retention streaming cuts N = %d RSS by %.1f%%-%.1f%%", max_overlay_genomes, reduction_range[1L], reduction_range[2L])
   }
 
   panel_c <- panel_c +

@@ -132,7 +132,7 @@ solve_component_vertex_cover <- function(edges_matrix, original_degrees) {
     paste(sort(candidate_cover), collapse = "|") < paste(sort(best_cover), collapse = "|")
   }
 
-  branch_and_bound <- function(current_edges, current_chosen) {
+  search_branch_and_bound <- function(current_edges, current_chosen) {
     if (search_aborted) {
       return(invisible(NULL))
     }
@@ -186,7 +186,7 @@ solve_component_vertex_cover <- function(edges_matrix, original_degrees) {
     pivot_vertex <- vertex_names[pivot_order[1L]]
 
     keep_without_pivot <- reduced_edges[, 1L] != pivot_vertex & reduced_edges[, 2L] != pivot_vertex
-    branch_and_bound(reduced_edges[keep_without_pivot, , drop = FALSE], c(reduced_chosen, pivot_vertex))
+    search_branch_and_bound(reduced_edges[keep_without_pivot, , drop = FALSE], c(reduced_chosen, pivot_vertex))
 
     incident_mask <- reduced_edges[, 1L] == pivot_vertex | reduced_edges[, 2L] == pivot_vertex
     pivot_neighbors <- unique(ifelse(
@@ -197,14 +197,14 @@ solve_component_vertex_cover <- function(edges_matrix, original_degrees) {
     if (length(reduced_chosen) + length(pivot_neighbors) <= length(best_cover)) {
       keep_without_neighbors <- !(reduced_edges[, 1L] %in% pivot_neighbors |
                                     reduced_edges[, 2L] %in% pivot_neighbors)
-      branch_and_bound(
+      search_branch_and_bound(
         reduced_edges[keep_without_neighbors, , drop = FALSE],
         c(reduced_chosen, pivot_neighbors)
       )
     }
   }
 
-  branch_and_bound(edges_matrix, character(0))
+  search_branch_and_bound(edges_matrix, character(0))
   sort(unique(best_cover))
 }
 

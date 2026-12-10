@@ -30,6 +30,7 @@ work/
 !01_data/ggdc_benchmark/milestone2_n56_ggdc_filled.tsv
 !01_data/ggdc_benchmark/holdout_external_manifest.tsv
 !01_data/ggdc_benchmark/holdout_external_local_predictions.tsv
+!01_data/ggdc_benchmark/holdout_external_ggdc_filled.tsv
 !02_scripts/R/models/ggdc3_calibrated_n56.rds
 !02_scripts/R/models/ggdc3_calibrated_n56.json
 !02_scripts/core_rust/assets/

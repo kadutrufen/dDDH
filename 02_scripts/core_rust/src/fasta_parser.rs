@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::sha256_digest::{sha256_str, Sha256Hasher};
+use crate::sha256_digest::{compute_sha256_string, Sha256Hasher};
 
 #[derive(Clone, Debug)]
 pub struct GenomeQualityControl {
@@ -25,14 +25,14 @@ pub struct GenomeQualityControl {
 #[cfg(test)]
 impl GenomeQualityControl {
     /// Sequence bytes retained in RAM after FASTA QC completes (always zero by design).
-    pub fn retained_sequence_bytes(&self) -> usize {
+    pub fn count_retained_sequence_bytes(&self) -> usize {
         0
     }
 }
 
 /// Canonical unordered pair identifier shared across pair, query, all-vs-all, and batch modes.
 /// pair_id(first, second) = SHA256(min(first_hash, second_hash) || max(first_hash, second_hash)).
-pub fn unordered_pair_id(first_hash: &str, second_hash: &str) -> String {
+pub fn compute_unordered_pair_id(first_hash: &str, second_hash: &str) -> String {
     let (smaller_hash, larger_hash) = if first_hash <= second_hash {
         (first_hash, second_hash)
     } else {
@@ -41,10 +41,10 @@ pub fn unordered_pair_id(first_hash: &str, second_hash: &str) -> String {
     let mut combined_hashes = String::with_capacity(smaller_hash.len() + larger_hash.len());
     combined_hashes.push_str(smaller_hash);
     combined_hashes.push_str(larger_hash);
-    sha256_str(&combined_hashes)
+    compute_sha256_string(&combined_hashes)
 }
 
-pub fn genome_label_from_path(fasta_path: &Path) -> String {
+pub fn extract_genome_label_from_path(fasta_path: &Path) -> String {
     let mut filename = fasta_path
         .file_name()
         .and_then(|stem_os| stem_os.to_str())
@@ -106,7 +106,7 @@ fn finalize_contig_record(
     })
 }
 
-fn compute_n50(lengths_descending: &[u64], total_length: u64) -> u64 {
+fn compute_contig_n50(lengths_descending: &[u64], total_length: u64) -> u64 {
     if lengths_descending.is_empty() || total_length == 0 {
         return 0;
     }
@@ -121,7 +121,7 @@ fn compute_n50(lengths_descending: &[u64], total_length: u64) -> u64 {
     0
 }
 
-fn open_fasta_bufread(
+fn open_fasta_buffered_reader(
     fasta_path: &Path,
     path_string: &str,
 ) -> Result<(Box<dyn BufRead>, Option<std::process::Child>), String> {
@@ -152,10 +152,10 @@ fn open_fasta_bufread(
 }
 
 fn finish_gzip_child(
-    gzip_child_opt: Option<std::process::Child>,
+    optional_gzip_child: Option<std::process::Child>,
     path_string: &str,
 ) -> Result<(), String> {
-    if let Some(gzip_child) = gzip_child_opt {
+    if let Some(gzip_child) = optional_gzip_child {
         let gzip_output = gzip_child
             .wait_with_output()
             .map_err(|io_error| format!("Failed waiting for gzip on {}: {}", path_string, io_error))?;
@@ -171,12 +171,12 @@ fn finish_gzip_child(
     Ok(())
 }
 
-pub fn parse_fasta_qc(fasta_path: &Path) -> Result<GenomeQualityControl, String> {
+pub fn parse_fasta_quality_control(fasta_path: &Path) -> Result<GenomeQualityControl, String> {
     let path_string = fasta_path.to_string_lossy().to_string();
-    let (buffered_reader, gzip_child_opt) = open_fasta_bufread(fasta_path, &path_string)?;
-    let qc_result = parse_reader_qc(buffered_reader, fasta_path, &path_string);
-    finish_gzip_child(gzip_child_opt, &path_string)?;
-    qc_result
+    let (buffered_reader, optional_gzip_child) = open_fasta_buffered_reader(fasta_path, &path_string)?;
+    let quality_control_result = parse_reader_quality_control(buffered_reader, fasta_path, &path_string);
+    finish_gzip_child(optional_gzip_child, &path_string)?;
+    quality_control_result
 }
 
 fn scan_fasta_reader(
@@ -219,13 +219,13 @@ fn scan_fasta_reader(
 
         let trimmed_end = line_buffer
             .iter()
-            .rposition(|&byte_val| !matches!(byte_val, b'\r' | b'\n' | b' ' | b'\t'))
-            .map(|last_idx| last_idx + 1)
+            .rposition(|&byte_value| !matches!(byte_value, b'\r' | b'\n' | b' ' | b'\t'))
+            .map(|last_index| last_index + 1)
             .unwrap_or(0);
         let right_trimmed = &line_buffer[..trimmed_end];
         let leading_start = right_trimmed
             .iter()
-            .position(|&byte_val| !matches!(byte_val, b' ' | b'\t'))
+            .position(|&byte_value| !matches!(byte_value, b' ' | b'\t'))
             .unwrap_or(right_trimmed.len());
         let cleaned_line = &right_trimmed[leading_start..];
 
@@ -357,7 +357,7 @@ fn compute_canonical_genome_sha256(contig_records: &[ContigScanRecord]) -> Strin
     genome_hasher.finalize_hex()
 }
 
-fn parse_reader_qc(
+fn parse_reader_quality_control(
     buffered_reader: Box<dyn BufRead>,
     fasta_path: &Path,
     path_string: &str,
@@ -370,14 +370,14 @@ fn parse_reader_qc(
         .iter()
         .map(|contig_record| contig_record.contig_length)
         .collect();
-    contig_lengths.sort_unstable_by(|left_len, right_len| right_len.cmp(left_len));
+    contig_lengths.sort_unstable_by(|left_length, right_length| right_length.cmp(left_length));
     let longest_contig = contig_lengths[0];
-    let contig_n50 = compute_n50(&contig_lengths, scanned_fasta.total_length);
+    let contig_n50 = compute_contig_n50(&contig_lengths, scanned_fasta.total_length);
     let gc_percentage =
         100.0 * (scanned_fasta.gc_base_count as f64) / (scanned_fasta.unambiguous_length as f64);
 
     Ok(GenomeQualityControl {
-        label: genome_label_from_path(fasta_path),
+        label: extract_genome_label_from_path(fasta_path),
         input_path: path_string.to_string(),
         file_sha256: scanned_fasta.file_sha256,
         genome_sha256,
@@ -391,23 +391,23 @@ fn parse_reader_qc(
     })
 }
 
-/// Streams canonical contigs directly from `genome_qc.input_path` to `output_path` and
+/// Streams canonical contigs directly from `genome_quality_control.input_path` to `output_path` and
 /// drops transient contig buffers immediately on return so parent RAM remains O(1) wrt N.
 pub fn stage_canonical_fasta_from_source(
-    genome_qc: &GenomeQualityControl,
+    genome_quality_control: &GenomeQualityControl,
     output_path: &Path,
 ) -> Result<(), String> {
-    let source_path = Path::new(&genome_qc.input_path);
-    let (buffered_reader, gzip_child_opt) =
-        open_fasta_bufread(source_path, &genome_qc.input_path)?;
-    let scanned_fasta = scan_fasta_reader(buffered_reader, &genome_qc.input_path, true)?;
-    finish_gzip_child(gzip_child_opt, &genome_qc.input_path)?;
+    let source_path = Path::new(&genome_quality_control.input_path);
+    let (buffered_reader, optional_gzip_child) =
+        open_fasta_buffered_reader(source_path, &genome_quality_control.input_path)?;
+    let scanned_fasta = scan_fasta_reader(buffered_reader, &genome_quality_control.input_path, true)?;
+    finish_gzip_child(optional_gzip_child, &genome_quality_control.input_path)?;
 
     let observed_genome_sha256 = compute_canonical_genome_sha256(&scanned_fasta.contig_records);
-    if observed_genome_sha256 != genome_qc.genome_sha256 {
+    if observed_genome_sha256 != genome_quality_control.genome_sha256 {
         return Err(format!(
             "Source FASTA {} changed during staging: expected genome_sha256 {}, observed {}",
-            genome_qc.input_path, genome_qc.genome_sha256, observed_genome_sha256
+            genome_quality_control.input_path, genome_quality_control.genome_sha256, observed_genome_sha256
         ));
     }
 
@@ -452,41 +452,41 @@ mod tests {
         let hash_alpha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let hash_beta = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
         assert_eq!(
-            unordered_pair_id(hash_alpha, hash_beta),
-            unordered_pair_id(hash_beta, hash_alpha)
+            compute_unordered_pair_id(hash_alpha, hash_beta),
+            compute_unordered_pair_id(hash_beta, hash_alpha)
         );
-        assert_eq!(unordered_pair_id(hash_alpha, hash_alpha).len(), 64);
+        assert_eq!(compute_unordered_pair_id(hash_alpha, hash_alpha).len(), 64);
     }
 
     #[test]
     fn test_fasta_canonical_invariance_and_gc() {
         let fasta_text_one = ">ctg1 first\nacgt\nACGTN\n>ctg2\nggcc\n";
         let fasta_text_two = ">renamed_two\nGG\nCC\n>renamed_one\nACGTAC\ngtn\n";
-        let qc_one = parse_reader_qc(
+        let quality_control_one = parse_reader_quality_control(
             Box::new(BufReader::new(Cursor::new(fasta_text_one.as_bytes()))),
             Path::new("genome_one.fna"),
             "genome_one.fna",
         )
         .unwrap();
-        let qc_two = parse_reader_qc(
+        let quality_control_two = parse_reader_quality_control(
             Box::new(BufReader::new(Cursor::new(fasta_text_two.as_bytes()))),
             Path::new("genome_two.fna"),
             "genome_two.fna",
         )
         .unwrap();
 
-        assert_ne!(qc_one.file_sha256, qc_two.file_sha256);
-        assert_eq!(qc_one.genome_sha256, qc_two.genome_sha256);
-        assert_eq!(qc_one.total_length, 13);
-        assert_eq!(qc_one.unambiguous_length, 12);
-        assert_eq!(qc_one.ambiguous_length, 1);
-        assert!((qc_one.gc_percentage - (800.0 / 12.0)).abs() < 1e-12);
+        assert_ne!(quality_control_one.file_sha256, quality_control_two.file_sha256);
+        assert_eq!(quality_control_one.genome_sha256, quality_control_two.genome_sha256);
+        assert_eq!(quality_control_one.total_length, 13);
+        assert_eq!(quality_control_one.unambiguous_length, 12);
+        assert_eq!(quality_control_one.ambiguous_length, 1);
+        assert!((quality_control_one.gc_percentage - (800.0 / 12.0)).abs() < 1e-12);
     }
 
     #[test]
     fn test_rejects_protein_fasta() {
         let protein_fasta = ">prot1\nMKTAYIAKQRQISFVKSHFSRQ\n";
-        let parse_error = parse_reader_qc(
+        let parse_error = parse_reader_quality_control(
             Box::new(BufReader::new(Cursor::new(protein_fasta.as_bytes()))),
             Path::new("protein.faa"),
             "protein.faa",
@@ -514,36 +514,36 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         );
-        let temp_dir = std::env::temp_dir().join(unique_suffix);
-        std::fs::create_dir_all(&temp_dir).unwrap();
+        let temporary_directory = std::env::temp_dir().join(unique_suffix);
+        std::fs::create_dir_all(&temporary_directory).unwrap();
         let _cleanup_guard = StagingCleanupGuard {
-            directory_path: temp_dir.clone(),
+            directory_path: temporary_directory.clone(),
         };
 
-        let source_path = temp_dir.join("sample_genome.fna");
-        let staged_path = temp_dir.join("canonical_staged.fna");
+        let source_path = temporary_directory.join("sample_genome.fna");
+        let staged_path = temporary_directory.join("canonical_staged.fna");
         std::fs::write(&source_path, ">ctgB desc_one\nacgtACGT\n>ctgA desc_two\nGGCCggccNN\n")
             .unwrap();
 
-        let genome_qc = parse_fasta_qc(&source_path).unwrap();
-        assert_eq!(genome_qc.retained_sequence_bytes(), 0);
+        let genome_quality_control = parse_fasta_quality_control(&source_path).unwrap();
+        assert_eq!(genome_quality_control.count_retained_sequence_bytes(), 0);
         assert!(std::mem::size_of::<GenomeQualityControl>() < 512);
-        assert_eq!(genome_qc.contig_count, 2);
+        assert_eq!(genome_quality_control.contig_count, 2);
 
-        stage_canonical_fasta_from_source(&genome_qc, &staged_path).unwrap();
+        stage_canonical_fasta_from_source(&genome_quality_control, &staged_path).unwrap();
         let staged_text = std::fs::read_to_string(&staged_path).unwrap();
         assert!(staged_text.contains(">c000001 "));
         assert!(staged_text.contains(">c000002 "));
         assert!(staged_text.contains("ACGTACGT\n"));
         assert!(staged_text.contains("GGCCGGCCNN\n"));
 
-        let staged_qc = parse_fasta_qc(&staged_path).unwrap();
-        assert_eq!(staged_qc.genome_sha256, genome_qc.genome_sha256);
+        let staged_quality_control = parse_fasta_quality_control(&staged_path).unwrap();
+        assert_eq!(staged_quality_control.genome_sha256, genome_quality_control.genome_sha256);
 
         // Verify tamper/stale-source guard rejects mutated source FASTA cleanly
         std::fs::write(&source_path, ">ctgB desc_one\nTTTTTTTT\n>ctgA desc_two\nGGCCggccNN\n")
             .unwrap();
-        let mismatch_err = stage_canonical_fasta_from_source(&genome_qc, &staged_path).unwrap_err();
-        assert!(mismatch_err.contains("genome_sha256"));
+        let mismatch_error = stage_canonical_fasta_from_source(&genome_quality_control, &staged_path).unwrap_err();
+        assert!(mismatch_error.contains("genome_sha256"));
     }
 }

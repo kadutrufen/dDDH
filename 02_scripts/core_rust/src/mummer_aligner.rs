@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::blast_aligner::DirectionalRunTiming;
 use crate::hsp_trimming::{resolve_overlaps, HspLengthMetric, HspRecord, TrimMode};
-use crate::sha256_digest::sha256_str;
+use crate::sha256_digest::compute_sha256_string;
 
 static NUCMER_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -25,7 +25,7 @@ pub struct MummerConfig {
 impl MummerConfig {
     /// Map BLAST-only BTOP trim modes to their interval-proportional counterparts
     /// because MUMmer `.delta` files do not encode base-by-base BTOP operations.
-    pub fn effective_trim_mode(&self) -> TrimMode {
+    pub fn resolve_effective_trim_mode(&self) -> TrimMode {
         match self.trim_mode {
             TrimMode::BtopExact => TrimMode::IntervalProportional,
             TrimMode::BtopQueryOnly => TrimMode::IntervalQueryOnly,
@@ -33,22 +33,22 @@ impl MummerConfig {
         }
     }
 
-    pub fn alignment_parameter_string(&self) -> String {
+    pub fn build_alignment_parameter_string(&self) -> String {
         "engine=nucmer;mode=maxmatch".to_string()
     }
 
-    pub fn parameter_string(&self) -> String {
+    pub fn build_parameter_string(&self) -> String {
         format!(
             "{};trim_mode={};len_metric={};min_hsp_len={}",
-            self.alignment_parameter_string(),
-            self.effective_trim_mode().as_str(),
+            self.build_alignment_parameter_string(),
+            self.resolve_effective_trim_mode().as_str(),
             self.length_metric.as_str(),
             self.minimum_hsp_length
         )
     }
 
-    pub fn parameter_hash(&self) -> String {
-        sha256_str(&self.parameter_string())
+    pub fn compute_parameter_hash(&self) -> String {
+        compute_sha256_string(&self.build_parameter_string())
     }
 }
 
@@ -311,12 +311,12 @@ pub fn run_nucmer_directional(
     let output_prefix = temp_guard.directory_path.join("alignment");
     let delta_file_path = temp_guard.directory_path.join("alignment.delta");
 
-    let absolute_nucmer_bin = resolve_absolute_path(&mummer_config.nucmer_binary);
+    let absolute_nucmer_binary = resolve_absolute_path(&mummer_config.nucmer_binary);
     let absolute_query_fasta = resolve_absolute_path(query_fasta_path);
     let absolute_subject_fasta = resolve_absolute_path(subject_fasta_path);
 
     let align_timer = Instant::now();
-    let command_output = Command::new(&absolute_nucmer_bin)
+    let command_output = Command::new(&absolute_nucmer_binary)
         .current_dir(&temp_guard.directory_path)
         .arg("--maxmatch")
         .arg("--threads")
@@ -349,7 +349,7 @@ pub fn run_nucmer_directional(
     let trim_timer = Instant::now();
     let directional_stats = resolve_overlaps(
         &hsp_records,
-        mummer_config.effective_trim_mode(),
+        mummer_config.resolve_effective_trim_mode(),
         mummer_config.length_metric,
         mummer_config.minimum_hsp_length,
     )?;
@@ -431,12 +431,12 @@ NUCMER
             minimum_hsp_length: 1,
         };
         assert_eq!(
-            mummer_from_btop.effective_trim_mode(),
+            mummer_from_btop.resolve_effective_trim_mode(),
             TrimMode::IntervalProportional
         );
         assert_eq!(
-            mummer_from_btop.parameter_hash(),
-            mummer_interval.parameter_hash()
+            mummer_from_btop.compute_parameter_hash(),
+            mummer_interval.compute_parameter_hash()
         );
 
         let blast_interval = BlastConfig {
@@ -456,8 +456,8 @@ NUCMER
             hsp_cache_dir: None,
         };
         assert_ne!(
-            mummer_interval.parameter_hash(),
-            blast_interval.parameter_hash()
+            mummer_interval.compute_parameter_hash(),
+            blast_interval.compute_parameter_hash()
         );
     }
 }

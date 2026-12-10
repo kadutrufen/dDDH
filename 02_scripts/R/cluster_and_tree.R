@@ -57,11 +57,11 @@ if (is.null(cli_options$tsv) || !file.exists(cli_options$tsv)) {
 if (!cli_options$metric %in% c("d0", "d4", "d6")) {
   stop("--metric must be one of d0, d4, d6.")
 }
-low_cov_d4_action <- cli_options$`low-cov-d4-action`
-if (is.null(low_cov_d4_action) || !nzchar(trimws(low_cov_d4_action))) {
-  low_cov_d4_action <- if (cli_options$metric == "d4") "mask_to_one" else "warn_only"
+low_coverage_d4_action <- cli_options$`low-cov-d4-action`
+if (is.null(low_coverage_d4_action) || !nzchar(trimws(low_coverage_d4_action))) {
+  low_coverage_d4_action <- if (cli_options$metric == "d4") "mask_to_one" else "warn_only"
 }
-if (!low_cov_d4_action %in% c("mask_to_one", "warn_only", "error")) {
+if (!low_coverage_d4_action %in% c("mask_to_one", "warn_only", "error")) {
   stop("--low-cov-d4-action must be one of: mask_to_one, warn_only, error.")
 }
 if (!is.finite(cli_options$`min-mean-cov`) || cli_options$`min-mean-cov` < 0.0 || cli_options$`min-mean-cov` > 1.0) {
@@ -89,10 +89,10 @@ diag(distance_matrix) <- 0.0
 distance_values <- as.numeric(pair_table[[cli_options$metric]])
 for (row_index in seq_len(nrow(pair_table))) {
   query_name <- as.character(pair_table$query_label[row_index])
-  ref_name <- as.character(pair_table$ref_label[row_index])
+  reference_name <- as.character(pair_table$ref_label[row_index])
   pair_distance <- distance_values[row_index]
-  distance_matrix[query_name, ref_name] <- pair_distance
-  distance_matrix[ref_name, query_name] <- pair_distance
+  distance_matrix[query_name, reference_name] <- pair_distance
+  distance_matrix[reference_name, query_name] <- pair_distance
 }
 
 if (any(!is.finite(distance_matrix))) {
@@ -103,54 +103,54 @@ if (any(!is.finite(distance_matrix))) {
   }
 }
 
-low_cov_pair_keys <- character(0)
+low_coverage_pair_keys <- character(0)
 if (cli_options$metric == "d4") {
-  has_mean_cov_col <- "mean_cov" %in% names(pair_table)
-  has_qc_flags_col <- "qc_flags" %in% names(pair_table)
-  mean_cov_values <- if (has_mean_cov_col) as.numeric(pair_table$mean_cov) else rep(NA_real_, nrow(pair_table))
-  qc_flag_values <- if (has_qc_flags_col) as.character(pair_table$qc_flags) else rep("NONE", nrow(pair_table))
+  has_mean_coverage_column <- "mean_cov" %in% names(pair_table)
+  has_qc_flags_column <- "qc_flags" %in% names(pair_table)
+  mean_coverage_values <- if (has_mean_coverage_column) as.numeric(pair_table$mean_cov) else rep(NA_real_, nrow(pair_table))
+  qc_flag_values <- if (has_qc_flags_column) as.character(pair_table$qc_flags) else rep("NONE", nrow(pair_table))
   row_status_values <- if ("status" %in% names(pair_table)) as.character(pair_table$status) else rep("OK", nrow(pair_table))
 
   for (row_index in seq_len(nrow(pair_table))) {
     query_name <- as.character(pair_table$query_label[row_index])
-    ref_name <- as.character(pair_table$ref_label[row_index])
-    if (query_name == ref_name) next
+    reference_name <- as.character(pair_table$ref_label[row_index])
+    if (query_name == reference_name) next
     if (!is.finite(distance_values[row_index])) next
     if (!is.na(row_status_values[row_index]) && row_status_values[row_index] != "OK") next
 
-    is_low_mean_cov <- is.finite(mean_cov_values[row_index]) && mean_cov_values[row_index] < cli_options$`min-mean-cov`
-    has_low_cov_flag <- !is.na(qc_flag_values[row_index]) && grepl("LOW_COVERAGE_D4_UNRELIABLE", qc_flag_values[row_index], fixed = TRUE)
-    if (is_low_mean_cov || has_low_cov_flag) {
-      ordered_pair_key <- if (query_name <= ref_name) {
-        paste0(query_name, "\t", ref_name)
+    is_low_mean_coverage <- is.finite(mean_coverage_values[row_index]) && mean_coverage_values[row_index] < cli_options$`min-mean-cov`
+    has_low_coverage_flag <- !is.na(qc_flag_values[row_index]) && grepl("LOW_COVERAGE_D4_UNRELIABLE", qc_flag_values[row_index], fixed = TRUE)
+    if (is_low_mean_coverage || has_low_coverage_flag) {
+      ordered_pair_key <- if (query_name <= reference_name) {
+        paste0(query_name, "\t", reference_name)
       } else {
-        paste0(ref_name, "\t", query_name)
+        paste0(reference_name, "\t", query_name)
       }
-      low_cov_pair_keys <- c(low_cov_pair_keys, ordered_pair_key)
-      if (low_cov_d4_action == "mask_to_one") {
-        distance_matrix[query_name, ref_name] <- 1.0
-        distance_matrix[ref_name, query_name] <- 1.0
+      low_coverage_pair_keys <- c(low_coverage_pair_keys, ordered_pair_key)
+      if (low_coverage_d4_action == "mask_to_one") {
+        distance_matrix[query_name, reference_name] <- 1.0
+        distance_matrix[reference_name, query_name] <- 1.0
       }
     }
   }
-  unique_low_cov_count <- length(unique(low_cov_pair_keys))
-  if (unique_low_cov_count > 0L) {
-    if (low_cov_d4_action == "error") {
+  unique_low_coverage_count <- length(unique(low_coverage_pair_keys))
+  if (unique_low_coverage_count > 0L) {
+    if (low_coverage_d4_action == "error") {
       stop(sprintf(
         "[cluster_and_tree.R] Aborting: %d low-coverage unordered pair(s) (mean_cov < %.4f or LOW_COVERAGE_D4_UNRELIABLE) encountered with --low-cov-d4-action=error.",
-        unique_low_cov_count,
+        unique_low_coverage_count,
         cli_options$`min-mean-cov`
       ))
-    } else if (low_cov_d4_action == "mask_to_one") {
+    } else if (low_coverage_d4_action == "mask_to_one") {
       message(sprintf(
         "[cluster_and_tree.R] Masked %d low-coverage unordered d4 pair(s) to 1.0 in clustering/tree distance matrix (threshold --min-mean-cov=%.4f; raw TSV unaltered).",
-        unique_low_cov_count,
+        unique_low_coverage_count,
         cli_options$`min-mean-cov`
       ))
     } else {
       message(sprintf(
         "[cluster_and_tree.R] WARNING: %d low-coverage unordered d4 pair(s) (mean_cov < %.4f or LOW_COVERAGE_D4_UNRELIABLE) left unmasked (--low-cov-d4-action=warn_only).",
-        unique_low_cov_count,
+        unique_low_coverage_count,
         cli_options$`min-mean-cov`
       ))
     }

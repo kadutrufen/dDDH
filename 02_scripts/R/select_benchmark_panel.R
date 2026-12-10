@@ -35,14 +35,14 @@ option_list <- list(
 cli_options <- parse_args(OptionParser(option_list = option_list))
 set.seed(cli_options$seed)
 
-benchmark_dir <- cli_options$`out-benchmark-dir`
-results_dir <- cli_options$`out-results-dir`
-dir.create(benchmark_dir, recursive = TRUE, showWarnings = FALSE)
-dir.create(results_dir, recursive = TRUE, showWarnings = FALSE)
+benchmark_directory <- cli_options$`out-benchmark-dir`
+results_directory <- cli_options$`out-results-dir`
+dir.create(benchmark_directory, recursive = TRUE, showWarnings = FALSE)
+dir.create(results_directory, recursive = TRUE, showWarnings = FALSE)
 
-manifest_output_path <- file.path(benchmark_dir, "milestone2_benchmark_manifest.tsv")
-template_output_path <- file.path(benchmark_dir, "milestone2_ggdc_template.tsv")
-unique_genomes_path <- file.path(benchmark_dir, "milestone2_unique_genomes.txt")
+manifest_output_path <- file.path(benchmark_directory, "milestone2_benchmark_manifest.tsv")
+template_output_path <- file.path(benchmark_directory, "milestone2_ggdc_template.tsv")
+unique_genomes_path <- file.path(benchmark_directory, "milestone2_unique_genomes.txt")
 
 strip_fasta_extension <- function(input_paths) {
   base_names <- basename(as.character(input_paths))
@@ -184,32 +184,32 @@ inspect_fasta_assembly <- function(fasta_file_path) {
   )
 }
 
-genome_dir <- sub("/+$", "", cli_options$`genome-dir`)
-if (!dir.exists(genome_dir)) {
-  stop(sprintf("--genome-dir directory does not exist: %s", genome_dir))
+genome_directory <- sub("/+$", "", cli_options$`genome-dir`)
+if (!dir.exists(genome_directory)) {
+  stop(sprintf("--genome-dir directory does not exist: %s", genome_directory))
 }
 
-source_directories <- c(genome_dir)
+source_directories <- c(genome_directory)
 if (!is.null(cli_options$`supplement-genome-dir`) && nzchar(trimws(cli_options$`supplement-genome-dir`))) {
-  supplement_dirs <- trimws(unlist(strsplit(cli_options$`supplement-genome-dir`, ",")))
-  supplement_dirs <- sub("/+$", "", supplement_dirs[nzchar(supplement_dirs)])
-  missing_supplements <- supplement_dirs[!dir.exists(supplement_dirs)]
+  supplement_directories <- trimws(unlist(strsplit(cli_options$`supplement-genome-dir`, ",")))
+  supplement_directories <- sub("/+$", "", supplement_directories[nzchar(supplement_directories)])
+  missing_supplements <- supplement_directories[!dir.exists(supplement_directories)]
   if (length(missing_supplements) > 0L) {
     stop(sprintf("--supplement-genome-dir directory not found: %s", paste(missing_supplements, collapse = ", ")))
   }
-  source_directories <- c(source_directories, supplement_dirs)
+  source_directories <- c(source_directories, supplement_directories)
 }
 
 discovered_paths <- character(0)
 seen_basenames <- character(0)
 for (source_directory in source_directories) {
-  dir_fastas <- sort(list.files(
+  directory_fastas <- sort(list.files(
     source_directory,
     pattern = "\\.(fa|fna|fasta|fas)(\\.gz)?$",
     full.names = TRUE,
     ignore.case = TRUE
   ))
-  for (candidate_fasta in dir_fastas) {
+  for (candidate_fasta in directory_fastas) {
     candidate_basename <- basename(candidate_fasta)
     if (candidate_basename %in% seen_basenames) {
       message(sprintf(
@@ -246,7 +246,7 @@ if (!isTRUE(cli_options$`skip-skani`)) {
   on.exit(unlink(fasta_list_file), add = TRUE)
   writeLines(fasta_files, fasta_list_file)
 
-  skani_log_file <- file.path(results_dir, "skani_triangle.log")
+  skani_log_file <- file.path(results_directory, "skani_triangle.log")
   skani_start_time <- proc.time()[["elapsed"]]
   skani_exit_code <- system2(
     cli_options$`skani-bin`,
@@ -278,20 +278,20 @@ if (!isTRUE(cli_options$`skip-skani`)) {
 
 cat("[select_benchmark_panel.R] Computing assembly QC metrics across all genomes...\n")
 inventory_records <- lapply(fasta_files, function(fasta_path) {
-  assembly_stats <- inspect_fasta_assembly(fasta_path)
+  assembly_statistics <- inspect_fasta_assembly(fasta_path)
   data.table(
     fasta_filename = basename(fasta_path),
     relative_path = fasta_path,
-    contig_count = assembly_stats$contig_count,
-    assembly_size_bp = assembly_stats$assembly_size_bp,
-    contig_n50 = assembly_stats$contig_n50,
-    longest_contig_bp = assembly_stats$longest_contig_bp,
-    first_contig_header = assembly_stats$first_contig_header
+    contig_count = assembly_statistics$contig_count,
+    assembly_size_bp = assembly_statistics$assembly_size_bp,
+    contig_n50 = assembly_statistics$contig_n50,
+    longest_contig_bp = assembly_statistics$longest_contig_bp,
+    first_contig_header = assembly_statistics$first_contig_header
   )
 })
 inventory_table <- rbindlist(inventory_records, use.names = TRUE)
 relative_path_lookup <- setNames(inventory_table$relative_path, inventory_table$fasta_filename)
-inventory_output_path <- file.path(results_dir, "assembly_inventory.tsv")
+inventory_output_path <- file.path(results_directory, "assembly_inventory.tsv")
 fwrite(inventory_table, inventory_output_path, sep = "\t", quote = FALSE)
 
 raw_skani_table <- fread(skani_tsv_path, sep = "\t")
@@ -342,7 +342,7 @@ distribution_summary <- list(
 )
 write_json(
   distribution_summary,
-  file.path(results_dir, "skani_distribution_summary.json"),
+  file.path(results_directory, "skani_distribution_summary.json"),
   auto_unbox = TRUE,
   pretty = TRUE
 )
@@ -499,9 +499,9 @@ stratum2_subbins <- list(
 )
 stratum2_selected <- 0L
 for (subbin in stratum2_subbins) {
-  sub_pool <- stratum2_pool[skani_ani >= subbin$lower_ani & skani_ani < subbin$upper_ani]
+  subset_pool <- stratum2_pool[skani_ani >= subbin$lower_ani & skani_ani < subbin$upper_ani]
   stratum2_selected <- stratum2_selected + select_pairs_from_candidates(
-    sub_pool,
+    subset_pool,
     "S2_species_boundary",
     subbin$quota,
     max_appearances_per_genome = 5L,
@@ -567,9 +567,9 @@ stratum3_subbins <- list(
 )
 stratum3_selected <- 0L
 for (subbin in stratum3_subbins) {
-  sub_pool <- stratum3_pool[skani_ani >= subbin$lower_ani & skani_ani < subbin$upper_ani]
+  subset_pool <- stratum3_pool[skani_ani >= subbin$lower_ani & skani_ani < subbin$upper_ani]
   stratum3_selected <- stratum3_selected + select_pairs_from_candidates(
-    sub_pool,
+    subset_pool,
     "S3_intragenus_distinct",
     subbin$quota,
     max_appearances_per_genome = 5L,

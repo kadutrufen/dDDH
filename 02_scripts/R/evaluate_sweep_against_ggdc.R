@@ -72,17 +72,17 @@ compute_distance_metrics <- function(observed_values, predicted_values) {
       max_abs_err = NA_real_
     ))
   }
-  obs_clean <- observed_values[valid_mask]
-  pred_clean <- predicted_values[valid_mask]
-  residuals <- pred_clean - obs_clean
-  pearson_val <- if (valid_count >= 2L && stats::sd(obs_clean) > 0 && stats::sd(pred_clean) > 0) {
-    suppressWarnings(stats::cor(obs_clean, pred_clean, method = "pearson"))
+  observed_clean <- observed_values[valid_mask]
+  predicted_clean <- predicted_values[valid_mask]
+  residuals <- predicted_clean - observed_clean
+  pearson_value <- if (valid_count >= 2L && stats::sd(observed_clean) > 0 && stats::sd(predicted_clean) > 0) {
+    suppressWarnings(stats::cor(observed_clean, predicted_clean, method = "pearson"))
   } else {
     NA_real_
   }
   list(
     n = valid_count,
-    pearson_r = pearson_val,
+    pearson_r = pearson_value,
     mae = mean(abs(residuals)),
     rmse = sqrt(mean(residuals^2)),
     bias = mean(residuals),
@@ -90,7 +90,7 @@ compute_distance_metrics <- function(observed_values, predicted_values) {
   )
 }
 
-evaluate_cv_formula_two <- function(
+evaluate_cross_validated_formula_two <- function(
   distance_vector,
   target_dddh_pct,
   cross_val_mode,
@@ -165,14 +165,14 @@ evaluate_cv_formula_two <- function(
     if (!is.null(fitted_glm)) {
       test_distances <- raw_distances[test_mask]
       fold_preds <- rep(NA_real_, length(test_distances))
-      zero_idx <- test_distances <= 0.0
-      one_idx <- test_distances >= 1.0
-      mid_idx <- !zero_idx & !one_idx
-      fold_preds[zero_idx] <- 100.0
-      fold_preds[one_idx] <- 0.0
-      if (any(mid_idx)) {
-        mid_frame <- data.frame(predictor_distance = encode_predictor(test_distances[mid_idx]))
-        fold_preds[mid_idx] <- as.numeric(
+      zero_indices <- test_distances <= 0.0
+      one_indices <- test_distances >= 1.0
+      midpoint_index <- !zero_indices & !one_indices
+      fold_preds[zero_indices] <- 100.0
+      fold_preds[one_indices] <- 0.0
+      if (any(midpoint_index)) {
+        mid_frame <- data.frame(predictor_distance = encode_predictor(test_distances[midpoint_index]))
+        fold_preds[midpoint_index] <- as.numeric(
           stats::predict(fitted_glm, newdata = mid_frame, type = "response")
         ) * 100.0
       }
@@ -180,10 +180,10 @@ evaluate_cv_formula_two <- function(
     }
   }
 
-  pred_valid_mask <- is.finite(oof_predictions)
-  if (sum(pred_valid_mask) < 2L) {
+  prediction_valid_mask <- is.finite(oof_predictions)
+  if (sum(prediction_valid_mask) < 2L) {
     return(list(
-      cv_n = sum(pred_valid_mask),
+      cv_n = sum(prediction_valid_mask),
       cv_f2_dddh_mae = NA_real_,
       cv_f2_dddh_rmse = NA_real_,
       cv_species_70_concordance = NA_real_,
@@ -194,29 +194,29 @@ evaluate_cv_formula_two <- function(
     ))
   }
 
-  obs_eval <- response_pct[pred_valid_mask]
-  pred_eval <- oof_predictions[pred_valid_mask]
-  errors <- pred_eval - obs_eval
-  non_grey_mask <- (obs_eval < 65.0) | (obs_eval > 75.0)
+  observed_eval <- response_pct[prediction_valid_mask]
+  predicted_eval <- oof_predictions[prediction_valid_mask]
+  errors <- predicted_eval - observed_eval
+  non_grey_mask <- (observed_eval < 65.0) | (observed_eval > 75.0)
 
   list(
-    cv_n = length(obs_eval),
+    cv_n = length(observed_eval),
     cv_f2_dddh_mae = mean(abs(errors)),
     cv_f2_dddh_rmse = sqrt(mean(errors^2)),
-    cv_species_70_concordance = mean((obs_eval >= 70.0) == (pred_eval >= 70.0)),
+    cv_species_70_concordance = mean((observed_eval >= 70.0) == (predicted_eval >= 70.0)),
     cv_species_70_nongrey_n = sum(non_grey_mask),
     cv_species_70_nongrey_concordance = if (sum(non_grey_mask) > 0L) {
-      mean((obs_eval[non_grey_mask] >= 70.0) == (pred_eval[non_grey_mask] >= 70.0))
+      mean((observed_eval[non_grey_mask] >= 70.0) == (predicted_eval[non_grey_mask] >= 70.0))
     } else NA_real_,
-    cv_subspecies_79_concordance = mean((obs_eval >= 79.0) == (pred_eval >= 79.0)),
+    cv_subspecies_79_concordance = mean((observed_eval >= 79.0) == (predicted_eval >= 79.0)),
     cv_subspecies_79_nongrey_concordance = if (sum(non_grey_mask) > 0L) {
-      mean((obs_eval[non_grey_mask] >= 79.0) == (pred_eval[non_grey_mask] >= 79.0))
+      mean((observed_eval[non_grey_mask] >= 79.0) == (predicted_eval[non_grey_mask] >= 79.0))
     } else NA_real_
   )
 }
 
 ggdc_table <- fread(cli_options$`ggdc-filled-tsv`)
-query_col <- if ("query_fasta" %in% names(ggdc_table)) {
+query_column <- if ("query_fasta" %in% names(ggdc_table)) {
   "query_fasta"
 } else if ("fasta_a" %in% names(ggdc_table)) {
   "fasta_a"
@@ -225,7 +225,7 @@ query_col <- if ("query_fasta" %in% names(ggdc_table)) {
 } else {
   stop("--ggdc-filled-tsv missing query_fasta / fasta_a / query_label column.")
 }
-ref_col <- if ("ref_fasta" %in% names(ggdc_table)) {
+reference_column <- if ("ref_fasta" %in% names(ggdc_table)) {
   "ref_fasta"
 } else if ("fasta_b" %in% names(ggdc_table)) {
   "fasta_b"
@@ -235,7 +235,7 @@ ref_col <- if ("ref_fasta" %in% names(ggdc_table)) {
   stop("--ggdc-filled-tsv missing ref_fasta / fasta_b / ref_label column.")
 }
 
-ggdc_table[, .pair_key := build_canonical_pair_key(get(query_col), get(ref_col))]
+ggdc_table[, .pair_key := build_canonical_pair_key(get(query_column), get(reference_column))]
 ggdc_table <- unique(ggdc_table, by = ".pair_key")
 
 profile_tsv_files <- sort(list.files(
@@ -272,13 +272,13 @@ for (file_index in seq_along(profile_tsv_files)) {
   )
   ok_joined <- joined_table[status == "OK"]
 
-  d4_stats <- compute_distance_metrics(ok_joined$ggdc_d4, ok_joined$d4)
-  d0_stats <- if ("ggdc_d0" %in% names(ok_joined)) {
+  d4_statistics <- compute_distance_metrics(ok_joined$ggdc_d4, ok_joined$d4)
+  d0_statistics <- if ("ggdc_d0" %in% names(ok_joined)) {
     compute_distance_metrics(ok_joined$ggdc_d0, ok_joined$d0)
   } else {
     list(n = 0L, pearson_r = NA_real_, mae = NA_real_, rmse = NA_real_, bias = NA_real_, max_abs_err = NA_real_)
   }
-  d6_stats <- if ("ggdc_d6" %in% names(ok_joined)) {
+  d6_statistics <- if ("ggdc_d6" %in% names(ok_joined)) {
     compute_distance_metrics(ok_joined$ggdc_d6, ok_joined$d6)
   } else {
     list(n = 0L, pearson_r = NA_real_, mae = NA_real_, rmse = NA_real_, bias = NA_real_, max_abs_err = NA_real_)
@@ -289,10 +289,10 @@ for (file_index in seq_along(profile_tsv_files)) {
   } else {
     ok_joined[0]
   }
-  s2_d4_stats <- compute_distance_metrics(s2_subset$ggdc_d4, s2_subset$d4)
+  s2_d4_statistics <- compute_distance_metrics(s2_subset$ggdc_d4, s2_subset$d4)
 
-  cv_stats <- if ("ggdc_dddh_f2" %in% names(ok_joined)) {
-    evaluate_cv_formula_two(
+  cross_validation_statistics <- if ("ggdc_dddh_f2" %in% names(ok_joined)) {
+    evaluate_cross_validated_formula_two(
       ok_joined$d4,
       ok_joined$ggdc_dddh_f2,
       cli_options$`cv-mode`,
@@ -318,15 +318,15 @@ for (file_index in seq_along(profile_tsv_files)) {
   word_size_setting <- "default"
   trim_mode_setting <- "unknown"
   if (file.exists(manifest_path)) {
-    manifest_obj <- fromJSON(manifest_path)
-    wall_clock_ms <- as.numeric(manifest_obj$summary$total_elapsed_ms)
-    blastn_ms_sum <- as.numeric(manifest_obj$timings_ms$blastn_stream_ms_sum)
-    hsp_trim_ms_sum <- as.numeric(manifest_obj$timings_ms$hsp_trim_ms_sum)
-    if (!is.null(manifest_obj$parameters$word_size)) {
-      word_size_setting <- as.character(manifest_obj$parameters$word_size)
+    manifest_object <- fromJSON(manifest_path)
+    wall_clock_ms <- as.numeric(manifest_object$summary$total_elapsed_ms)
+    blastn_ms_sum <- as.numeric(manifest_object$timings_ms$blastn_stream_ms_sum)
+    hsp_trim_ms_sum <- as.numeric(manifest_object$timings_ms$hsp_trim_ms_sum)
+    if (!is.null(manifest_object$parameters$word_size)) {
+      word_size_setting <- as.character(manifest_object$parameters$word_size)
     }
-    if (!is.null(manifest_obj$parameters$trim_mode)) {
-      trim_mode_setting <- as.character(manifest_obj$parameters$trim_mode)
+    if (!is.null(manifest_object$parameters$trim_mode)) {
+      trim_mode_setting <- as.character(manifest_object$parameters$trim_mode)
     }
   } else if ("elapsed_ms" %in% names(profile_table)) {
     wall_clock_ms <- sum(as.numeric(profile_table$elapsed_ms), na.rm = TRUE)
@@ -342,35 +342,35 @@ for (file_index in seq_along(profile_tsv_files)) {
     profile_name = profile_name,
     word_size = word_size_setting,
     trim_mode = trim_mode_setting,
-    n_pairs_matched = d4_stats$n,
-    d4_pearson_r = d4_stats$pearson_r,
-    d4_mae = d4_stats$mae,
-    d4_rmse = d4_stats$rmse,
-    d4_bias = d4_stats$bias,
-    d4_max_abs_err = d4_stats$max_abs_err,
-    s2_n = s2_d4_stats$n,
-    s2_d4_pearson_r = s2_d4_stats$pearson_r,
-    s2_d4_mae = s2_d4_stats$mae,
-    s2_d4_rmse = s2_d4_stats$rmse,
-    s2_d4_bias = s2_d4_stats$bias,
-    d0_pearson_r = d0_stats$pearson_r,
-    d0_mae = d0_stats$mae,
-    d0_rmse = d0_stats$rmse,
-    d0_bias = d0_stats$bias,
-    d0_max_abs_err = d0_stats$max_abs_err,
-    d6_pearson_r = d6_stats$pearson_r,
-    d6_mae = d6_stats$mae,
-    d6_rmse = d6_stats$rmse,
-    d6_bias = d6_stats$bias,
-    d6_max_abs_err = d6_stats$max_abs_err,
-    cv_n = cv_stats$cv_n,
-    cv_f2_dddh_mae = cv_stats$cv_f2_dddh_mae,
-    cv_f2_dddh_rmse = cv_stats$cv_f2_dddh_rmse,
-    cv_species_70_concordance = cv_stats$cv_species_70_concordance,
-    cv_species_70_nongrey_n = cv_stats$cv_species_70_nongrey_n,
-    cv_species_70_nongrey_concordance = cv_stats$cv_species_70_nongrey_concordance,
-    cv_subspecies_79_concordance = cv_stats$cv_subspecies_79_concordance,
-    cv_subspecies_79_nongrey_concordance = cv_stats$cv_subspecies_79_nongrey_concordance,
+    n_pairs_matched = d4_statistics$n,
+    d4_pearson_r = d4_statistics$pearson_r,
+    d4_mae = d4_statistics$mae,
+    d4_rmse = d4_statistics$rmse,
+    d4_bias = d4_statistics$bias,
+    d4_max_abs_err = d4_statistics$max_abs_err,
+    s2_n = s2_d4_statistics$n,
+    s2_d4_pearson_r = s2_d4_statistics$pearson_r,
+    s2_d4_mae = s2_d4_statistics$mae,
+    s2_d4_rmse = s2_d4_statistics$rmse,
+    s2_d4_bias = s2_d4_statistics$bias,
+    d0_pearson_r = d0_statistics$pearson_r,
+    d0_mae = d0_statistics$mae,
+    d0_rmse = d0_statistics$rmse,
+    d0_bias = d0_statistics$bias,
+    d0_max_abs_err = d0_statistics$max_abs_err,
+    d6_pearson_r = d6_statistics$pearson_r,
+    d6_mae = d6_statistics$mae,
+    d6_rmse = d6_statistics$rmse,
+    d6_bias = d6_statistics$bias,
+    d6_max_abs_err = d6_statistics$max_abs_err,
+    cv_n = cross_validation_statistics$cv_n,
+    cv_f2_dddh_mae = cross_validation_statistics$cv_f2_dddh_mae,
+    cv_f2_dddh_rmse = cross_validation_statistics$cv_f2_dddh_rmse,
+    cv_species_70_concordance = cross_validation_statistics$cv_species_70_concordance,
+    cv_species_70_nongrey_n = cross_validation_statistics$cv_species_70_nongrey_n,
+    cv_species_70_nongrey_concordance = cross_validation_statistics$cv_species_70_nongrey_concordance,
+    cv_subspecies_79_concordance = cross_validation_statistics$cv_subspecies_79_concordance,
+    cv_subspecies_79_nongrey_concordance = cross_validation_statistics$cv_subspecies_79_nongrey_concordance,
     wall_clock_ms = wall_clock_ms,
     blastn_ms_sum = blastn_ms_sum,
     hsp_trim_ms_sum = hsp_trim_ms_sum,
@@ -409,9 +409,9 @@ leaderboard_table[, `:=`(
 profile_count <- nrow(leaderboard_table)
 pareto_flags <- rep(FALSE, profile_count)
 for (candidate_index in seq_len(profile_count)) {
-  cand_mae <- leaderboard_table$d4_mae[candidate_index]
-  cand_runtime <- leaderboard_table$runtime_metric_ms[candidate_index]
-  if (!is.finite(cand_mae) || !is.finite(cand_runtime)) {
+  candidate_mae <- leaderboard_table$d4_mae[candidate_index]
+  candidate_runtime <- leaderboard_table$runtime_metric_ms[candidate_index]
+  if (!is.finite(candidate_mae) || !is.finite(candidate_runtime)) {
     next
   }
   dominated <- FALSE
@@ -420,8 +420,8 @@ for (candidate_index in seq_len(profile_count)) {
     other_mae <- leaderboard_table$d4_mae[other_index]
     other_runtime <- leaderboard_table$runtime_metric_ms[other_index]
     if (!is.finite(other_mae) || !is.finite(other_runtime)) next
-    if (other_mae <= cand_mae && other_runtime <= cand_runtime &&
-        (other_mae < cand_mae || other_runtime < cand_runtime)) {
+    if (other_mae <= candidate_mae && other_runtime <= candidate_runtime &&
+        (other_mae < candidate_mae || other_runtime < candidate_runtime)) {
       dominated <- TRUE
       break
     }

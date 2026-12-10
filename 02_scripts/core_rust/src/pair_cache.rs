@@ -32,7 +32,7 @@ pub struct CachedPairRecord {
     pub bootstrap_metrics: Option<BootstrapMetrics>,
 }
 
-pub fn pair_cache_path(
+pub fn build_pair_cache_path(
     cache_directory: &Path,
     pair_identifier: &str,
     parameter_hash: &str,
@@ -50,7 +50,7 @@ pub fn read_pair_cache(
     parameter_hash: &str,
     requested_bootstrap_replicates: usize,
 ) -> Option<CachedPairRecord> {
-    let record_path = pair_cache_path(cache_directory, pair_identifier, parameter_hash);
+    let record_path = build_pair_cache_path(cache_directory, pair_identifier, parameter_hash);
     let json_text = fs::read_to_string(&record_path).ok()?;
     let parsed_record = parse_cached_json(&json_text)?;
     if requested_bootstrap_replicates > 0
@@ -66,7 +66,7 @@ pub fn write_pair_cache(
     cache_directory: &Path,
     cached_record: &CachedPairRecord,
 ) -> Result<(), String> {
-    let record_path = pair_cache_path(
+    let record_path = build_pair_cache_path(
         cache_directory,
         &cached_record.pair_identifier,
         &cached_record.parameter_hash,
@@ -185,7 +185,7 @@ fn extract_json_field<'text>(json_text: &'text str, field_key: &str) -> Option<&
     }
 }
 
-fn parse_optional_f64(json_text: &str, field_key: &str) -> Option<f64> {
+fn parse_optional_float(json_text: &str, field_key: &str) -> Option<f64> {
     extract_json_field(json_text, field_key).and_then(|raw_value| raw_value.parse::<f64>().ok())
 }
 
@@ -194,13 +194,13 @@ fn parse_cached_json(json_text: &str) -> Option<CachedPairRecord> {
         .and_then(|raw_value| raw_value.parse::<usize>().ok())
         .unwrap_or(0);
     let bootstrap_metrics = match (
-        parse_optional_f64(json_text, "d0_boot_low"),
-        parse_optional_f64(json_text, "d0_boot_high"),
-        parse_optional_f64(json_text, "d4_boot_low"),
-        parse_optional_f64(json_text, "d4_boot_high"),
-        parse_optional_f64(json_text, "d4_boot_sd"),
-        parse_optional_f64(json_text, "d6_boot_low"),
-        parse_optional_f64(json_text, "d6_boot_high"),
+        parse_optional_float(json_text, "d0_boot_low"),
+        parse_optional_float(json_text, "d0_boot_high"),
+        parse_optional_float(json_text, "d4_boot_low"),
+        parse_optional_float(json_text, "d4_boot_high"),
+        parse_optional_float(json_text, "d4_boot_sd"),
+        parse_optional_float(json_text, "d6_boot_low"),
+        parse_optional_float(json_text, "d6_boot_high"),
     ) {
         (
             Some(d0_boot_low),

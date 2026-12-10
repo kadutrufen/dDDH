@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::sha256_digest::sha256_str;
+use crate::sha256_digest::compute_sha256_string;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrimMode {
@@ -192,7 +192,7 @@ impl IntervalSet {
     }
 
     /// Return all claimed sub-intervals intersecting `[range_start, range_end]`, clipped to those bounds.
-    pub fn intersections(&self, range_start: u64, range_end: u64) -> Vec<(u64, u64)> {
+    pub fn find_intersections(&self, range_start: u64, range_end: u64) -> Vec<(u64, u64)> {
         if range_start > range_end {
             return Vec::new();
         }
@@ -260,7 +260,7 @@ impl IntervalSet {
         self.intervals = merged_intervals;
     }
 
-    pub fn total_covered_bases(&self) -> u64 {
+    pub fn count_total_covered_bases(&self) -> u64 {
         self.intervals
             .iter()
             .map(|&(interval_start, interval_end)| interval_end - interval_start + 1)
@@ -410,7 +410,7 @@ fn parse_btop_runs(hsp_record: &HspRecord, btop_text: &str) -> Result<(Vec<BtopR
     Ok((parsed_runs, column_cursor))
 }
 
-fn coordinate_range_from_run(
+fn extract_coordinate_range_from_run(
     run_start: u64,
     step_direction: i64,
     offset_start: u64,
@@ -530,9 +530,9 @@ fn trim_hsp_btop_exact(
             } => {
                 let run_length = current_run.column_end - current_run.column_start;
                 let (query_range_low, query_range_high) =
-                    coordinate_range_from_run(query_start, query_step, 0, run_length);
+                    extract_coordinate_range_from_run(query_start, query_step, 0, run_length);
                 for (overlap_query_low, overlap_query_high) in
-                    claimed_query_intervals.intersections(query_range_low, query_range_high)
+                    claimed_query_intervals.find_intersections(query_range_low, query_range_high)
                 {
                     excluded_columns.push(map_coordinate_subrange_to_columns(
                         current_run.column_start,
@@ -544,9 +544,9 @@ fn trim_hsp_btop_exact(
                     ));
                 }
                 let (subject_range_low, subject_range_high) =
-                    coordinate_range_from_run(subject_start, subject_step, 0, run_length);
+                    extract_coordinate_range_from_run(subject_start, subject_step, 0, run_length);
                 for (overlap_subject_low, overlap_subject_high) in
-                    claimed_subject_intervals.intersections(subject_range_low, subject_range_high)
+                    claimed_subject_intervals.find_intersections(subject_range_low, subject_range_high)
                 {
                     excluded_columns.push(map_coordinate_subrange_to_columns(
                         current_run.column_start,
@@ -621,13 +621,13 @@ fn trim_hsp_btop_exact(
                         subject_start,
                         subject_step,
                     } => {
-                        let (coord_query_low, coord_query_high) = coordinate_range_from_run(
+                        let (coord_query_low, coord_query_high) = extract_coordinate_range_from_run(
                             query_start,
                             query_step,
                             offset_start,
                             offset_end,
                         );
-                        let (coord_subject_low, coord_subject_high) = coordinate_range_from_run(
+                        let (coord_subject_low, coord_subject_high) = extract_coordinate_range_from_run(
                             subject_start,
                             subject_step,
                             offset_start,
@@ -707,14 +707,14 @@ fn trim_hsp_btop_exact(
                                 subject_step,
                             } => {
                                 let (coord_query_low, coord_query_high) =
-                                    coordinate_range_from_run(
+                                    extract_coordinate_range_from_run(
                                         query_start,
                                         query_step,
                                         offset_start,
                                         offset_end,
                                     );
                                 let (coord_subject_low, coord_subject_high) =
-                                    coordinate_range_from_run(
+                                    extract_coordinate_range_from_run(
                                         subject_start,
                                         subject_step,
                                         offset_start,
@@ -1022,11 +1022,11 @@ pub fn resolve_overlaps(
 
     let query_covered_bases = claimed_query_map
         .values()
-        .map(|interval_set| interval_set.total_covered_bases())
+        .map(|interval_set| interval_set.count_total_covered_bases())
         .sum();
     let subject_covered_bases = claimed_subject_map
         .values()
-        .map(|interval_set| interval_set.total_covered_bases())
+        .map(|interval_set| interval_set.count_total_covered_bases())
         .sum();
 
     Ok(DirectionalStats {
@@ -1143,7 +1143,7 @@ impl SplitMix64 {
         {
             pair_identifier.to_ascii_lowercase()
         } else {
-            sha256_str(pair_identifier)
+            compute_sha256_string(pair_identifier)
         };
 
         let parse_word = |word_index: usize| -> u64 {
@@ -1198,7 +1198,7 @@ fn snap_floating_noise(candidate_value: f64, anchor_value: f64) -> f64 {
     }
 }
 
-fn sorted_percentile_type7(sorted_values: &[f64], probability: f64) -> f64 {
+fn compute_sorted_percentile_type7(sorted_values: &[f64], probability: f64) -> f64 {
     if sorted_values.is_empty() {
         return 1.0;
     }
@@ -1327,31 +1327,31 @@ pub fn compute_gbdp_bootstrap(
     d6_replicates.sort_by(|left_val, right_val| left_val.total_cmp(right_val));
 
     let d0_boot_low = snap_floating_noise(
-        sorted_percentile_type7(&d0_replicates, 0.025),
+        compute_sorted_percentile_type7(&d0_replicates, 0.025),
         point_metrics.distance_d0,
     );
     let d0_boot_high = snap_floating_noise(
-        sorted_percentile_type7(&d0_replicates, 0.975),
+        compute_sorted_percentile_type7(&d0_replicates, 0.975),
         point_metrics.distance_d0,
     )
     .max(d0_boot_low);
 
     let d4_boot_low = snap_floating_noise(
-        sorted_percentile_type7(&d4_replicates, 0.025),
+        compute_sorted_percentile_type7(&d4_replicates, 0.025),
         point_metrics.distance_d4,
     );
     let d4_boot_high = snap_floating_noise(
-        sorted_percentile_type7(&d4_replicates, 0.975),
+        compute_sorted_percentile_type7(&d4_replicates, 0.975),
         point_metrics.distance_d4,
     )
     .max(d4_boot_low);
 
     let d6_boot_low = snap_floating_noise(
-        sorted_percentile_type7(&d6_replicates, 0.025),
+        compute_sorted_percentile_type7(&d6_replicates, 0.025),
         point_metrics.distance_d6,
     );
     let d6_boot_high = snap_floating_noise(
-        sorted_percentile_type7(&d6_replicates, 0.975),
+        compute_sorted_percentile_type7(&d6_replicates, 0.975),
         point_metrics.distance_d6,
     )
     .max(d6_boot_low);

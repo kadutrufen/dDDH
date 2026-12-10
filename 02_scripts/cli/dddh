@@ -24,7 +24,7 @@ resolve_script_path() {
   echo "${resolved_directory}/$(basename "${candidate_path}")"
 }
 
-resolve_share_dir() {
+resolve_share_directory() {
   if [[ -n "${DDDH_SHARE_DIR:-}" && -f "${DDDH_SHARE_DIR}/R/cache_store.R" ]]; then
     echo "${DDDH_SHARE_DIR}"
     return 0
@@ -32,29 +32,29 @@ resolve_share_dir() {
 
   local resolved_script
   resolved_script="$(resolve_script_path)"
-  local wrapper_dir
-  wrapper_dir="$(cd -P "$(dirname "${resolved_script}")" && pwd)"
+  local wrapper_directory
+  wrapper_directory="$(cd -P "$(dirname "${resolved_script}")" && pwd)"
 
-  local caller_dir
-  caller_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local caller_directory
+  caller_directory="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   local caller_prefix_share
-  caller_prefix_share="$(cd -P "${caller_dir}/.." && pwd)/share/dddh"
+  caller_prefix_share="$(cd -P "${caller_directory}/.." && pwd)/share/dddh"
   if [[ -f "${caller_prefix_share}/R/cache_store.R" ]]; then
     echo "${caller_prefix_share}"
     return 0
   fi
 
   local wrapper_prefix_share
-  wrapper_prefix_share="$(cd -P "${wrapper_dir}/.." && pwd)/share/dddh"
+  wrapper_prefix_share="$(cd -P "${wrapper_directory}/.." && pwd)/share/dddh"
   if [[ -f "${wrapper_prefix_share}/R/cache_store.R" ]]; then
     echo "${wrapper_prefix_share}"
     return 0
   fi
 
-  local dev_scripts_dir
-  dev_scripts_dir="$(cd -P "${wrapper_dir}/.." && pwd)"
-  if [[ -f "${dev_scripts_dir}/R/cache_store.R" ]]; then
-    echo "${dev_scripts_dir}"
+  local development_scripts_directory
+  development_scripts_directory="$(cd -P "${wrapper_directory}/.." && pwd)"
+  if [[ -f "${development_scripts_directory}/R/cache_store.R" ]]; then
+    echo "${development_scripts_directory}"
     return 0
   fi
 
@@ -69,10 +69,10 @@ resolve_share_dir() {
 
 resolve_dddh_core_binary() {
   local share_directory="$1"
-  local caller_dir
-  caller_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  if [[ -x "${caller_dir}/dddh-core" ]]; then
-    echo "${caller_dir}/dddh-core"
+  local caller_directory
+  caller_directory="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ -x "${caller_directory}/dddh-core" ]]; then
+    echo "${caller_directory}/dddh-core"
     return 0
   fi
   if command -v dddh-core >/dev/null 2>&1; then
@@ -155,7 +155,7 @@ HELP_TEXT
 
 print_versions() {
   local share_directory
-  share_directory="$(resolve_share_dir)"
+  share_directory="$(resolve_share_directory)"
   local core_binary
   core_binary="$(resolve_dddh_core_binary "${share_directory}")"
 
@@ -231,9 +231,9 @@ case "${SUBCOMMAND}" in
     exit 0
     ;;
   parse-hsps)
-    SHARE_DIR="$(resolve_share_dir)"
-    DDDH_CORE_BIN="$(resolve_dddh_core_binary "${SHARE_DIR}")"
-    exec "${DDDH_CORE_BIN}" parse-hsps "$@"
+    SHARE_DIRECTORY="$(resolve_share_directory)"
+    DDDH_CORE_BINARY="$(resolve_dddh_core_binary "${SHARE_DIRECTORY}")"
+    exec "${DDDH_CORE_BINARY}" parse-hsps "$@"
     ;;
   pair|query|all-vs-all|batch)
     ;;
@@ -243,8 +243,8 @@ case "${SUBCOMMAND}" in
     ;;
 esac
 
-SHARE_DIR="$(resolve_share_dir)"
-DDDH_CORE_BIN="$(resolve_dddh_core_binary "${SHARE_DIR}")"
+SHARE_DIRECTORY="$(resolve_share_directory)"
+DDDH_CORE_BINARY="$(resolve_dddh_core_binary "${SHARE_DIRECTORY}")"
 
 PRESET_NAME="ggdc3"
 NATIVE_CALIBRATE=0
@@ -254,7 +254,7 @@ SYNC_SQLITE_PATH=""
 PARQUET_OUT_PATH=""
 BUILD_TREE_ENABLED=0
 TREE_D4_CUTOFF=""
-TREE_LOW_COV_ACTION="mask_to_one"
+TREE_LOW_COVERAGE_ACTION="mask_to_one"
 
 ENGINE_EXPLICIT="blastn"
 HAS_WORD_SIZE=0
@@ -265,9 +265,9 @@ HAS_SOFT_MASKING=0
 
 OUTPUT_TSV_PATH=""
 USER_MANIFEST_JSON=""
-MIN_MEAN_COV_VAL="0.05"
-PREFILTER_ANI_VAL="0.0"
-PREFILTER_AF_VAL="0.0"
+MIN_MEAN_COVERAGE_VALUE="0.05"
+PREFILTER_ANI_VALUE="0.0"
+PREFILTER_AF_VALUE="0.0"
 CORE_ARGS=()
 
 require_flag_value() {
@@ -328,7 +328,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --low-cov-d4-action)
       require_flag_value "$1" "$#"
-      TREE_LOW_COV_ACTION="$2"
+      TREE_LOW_COVERAGE_ACTION="$2"
       shift 2
       ;;
     --engine)
@@ -381,19 +381,19 @@ while [[ $# -gt 0 ]]; do
       ;;
     --min-mean-cov)
       require_flag_value "$1" "$#"
-      MIN_MEAN_COV_VAL="$2"
+      MIN_MEAN_COVERAGE_VALUE="$2"
       CORE_ARGS+=("$1" "$2")
       shift 2
       ;;
     --prefilter-ani)
       require_flag_value "$1" "$#"
-      PREFILTER_ANI_VAL="$2"
+      PREFILTER_ANI_VALUE="$2"
       CORE_ARGS+=("$1" "$2")
       shift 2
       ;;
     --prefilter-af)
       require_flag_value "$1" "$#"
-      PREFILTER_AF_VAL="$2"
+      PREFILTER_AF_VALUE="$2"
       CORE_ARGS+=("$1" "$2")
       shift 2
       ;;
@@ -449,13 +449,13 @@ if [[ -n "${PARQUET_OUT_PATH}" && -z "${SYNC_SQLITE_PATH}" ]]; then
 fi
 
 if [[ -n "${CALIBRATE_MODEL_RDS}" ]]; then
-  require_optional_r_tooling "${SHARE_DIR}" "--calibrate-model"
+  require_optional_r_tooling "${SHARE_DIRECTORY}" "--calibrate-model"
 fi
 if [[ -n "${SYNC_SQLITE_PATH}" ]]; then
-  require_optional_r_tooling "${SHARE_DIR}" "--sync-sqlite"
+  require_optional_r_tooling "${SHARE_DIRECTORY}" "--sync-sqlite"
 fi
 if [[ "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
-  require_optional_r_tooling "${SHARE_DIR}" "--build-tree"
+  require_optional_r_tooling "${SHARE_DIRECTORY}" "--build-tree"
 fi
 
 if [[ "${NATIVE_CALIBRATE}" -eq 1 || -n "${CALIBRATE_MODEL_RDS}" || -n "${SYNC_SQLITE_PATH}" || "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
@@ -466,12 +466,12 @@ if [[ "${NATIVE_CALIBRATE}" -eq 1 || -n "${CALIBRATE_MODEL_RDS}" || -n "${SYNC_S
 fi
 
 TEMP_MANIFEST_JSON=""
-cleanup_temp_manifest() {
+cleanup_temporary_manifest() {
   if [[ -n "${TEMP_MANIFEST_JSON}" && -f "${TEMP_MANIFEST_JSON}" ]]; then
     rm -f "${TEMP_MANIFEST_JSON}"
   fi
 }
-trap cleanup_temp_manifest EXIT
+trap cleanup_temporary_manifest EXIT
 
 EFFECTIVE_MANIFEST_JSON="${USER_MANIFEST_JSON}"
 if [[ -n "${SYNC_SQLITE_PATH}" && -z "${USER_MANIFEST_JSON}" ]]; then
@@ -480,7 +480,7 @@ if [[ -n "${SYNC_SQLITE_PATH}" && -z "${USER_MANIFEST_JSON}" ]]; then
   EFFECTIVE_MANIFEST_JSON="${TEMP_MANIFEST_JSON}"
 fi
 
-"${DDDH_CORE_BIN}" "${SUBCOMMAND}" "${CORE_ARGS[@]+"${CORE_ARGS[@]}"}"
+"${DDDH_CORE_BINARY}" "${SUBCOMMAND}" "${CORE_ARGS[@]+"${CORE_ARGS[@]}"}"
 
 OUTPUT_STEM="${OUTPUT_TSV_PATH%.tsv}"
 if [[ "${OUTPUT_STEM}" == "${OUTPUT_TSV_PATH}" ]]; then
@@ -488,7 +488,7 @@ if [[ "${OUTPUT_STEM}" == "${OUTPUT_TSV_PATH}" ]]; then
 fi
 
 if [[ -n "${CALIBRATE_MODEL_RDS}" ]]; then
-  Rscript "${SHARE_DIR}/R/calibrate_dddh.R" \
+  Rscript "${SHARE_DIRECTORY}/R/calibrate_dddh.R" \
     --mode predict \
     --local-tsv "${OUTPUT_TSV_PATH}" \
     --model-rds "${CALIBRATE_MODEL_RDS}" \
@@ -504,7 +504,7 @@ if [[ -n "${SYNC_SQLITE_PATH}" ]]; then
   if [[ -n "${PARQUET_OUT_PATH}" ]]; then
     CACHE_STORE_ARGS+=(--parquet-out "${PARQUET_OUT_PATH}")
   fi
-  Rscript "${SHARE_DIR}/R/cache_store.R" "${CACHE_STORE_ARGS[@]}"
+  Rscript "${SHARE_DIRECTORY}/R/cache_store.R" "${CACHE_STORE_ARGS[@]}"
 fi
 
 if [[ "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
@@ -512,15 +512,15 @@ if [[ "${BUILD_TREE_ENABLED}" -eq 1 ]]; then
     --tsv "${OUTPUT_TSV_PATH}"
     --metric d4
     --d4-cutoff "${TREE_D4_CUTOFF}"
-    --min-mean-cov "${MIN_MEAN_COV_VAL}"
-    --low-cov-d4-action "${TREE_LOW_COV_ACTION}"
+    --min-mean-cov "${MIN_MEAN_COVERAGE_VALUE}"
+    --low-cov-d4-action "${TREE_LOW_COVERAGE_ACTION}"
     --matrix-out "${OUTPUT_STEM}_d4_matrix.tsv"
     --tree-out "${OUTPUT_STEM}_fastme_tree.nwk"
     --clusters-out "${OUTPUT_STEM}_d4_clusters.tsv"
   )
-  PREFILTER_ACTIVE="$(awk -v ani_cutoff="${PREFILTER_ANI_VAL}" -v af_cutoff="${PREFILTER_AF_VAL}" 'BEGIN { print ((ani_cutoff + 0.0) > 0.0 || (af_cutoff + 0.0) > 0.0) ? "1" : "0" }')"
+  PREFILTER_ACTIVE="$(awk -v ani_cutoff="${PREFILTER_ANI_VALUE}" -v af_cutoff="${PREFILTER_AF_VALUE}" 'BEGIN { print ((ani_cutoff + 0.0) > 0.0 || (af_cutoff + 0.0) > 0.0) ? "1" : "0" }')"
   if [[ "${PREFILTER_ACTIVE}" == "1" ]]; then
     TREE_ARGS+=(--prefilter-fill-dist 1.0)
   fi
-  Rscript "${SHARE_DIR}/R/cluster_and_tree.R" "${TREE_ARGS[@]}"
+  Rscript "${SHARE_DIRECTORY}/R/cluster_and_tree.R" "${TREE_ARGS[@]}"
 fi

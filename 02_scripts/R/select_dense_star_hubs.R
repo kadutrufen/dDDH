@@ -140,13 +140,13 @@ if (!is.null(cli_options$`exclude-filled-tsv`) && nzchar(trimws(cli_options$`exc
     stop(sprintf("--exclude-filled-tsv file not found: %s", cli_options$`exclude-filled-tsv`))
   }
   filled_table <- fread(cli_options$`exclude-filled-tsv`)
-  query_col <- if ("query_fasta" %in% names(filled_table)) "query_fasta" else "fasta_a"
-  ref_col <- if ("ref_fasta" %in% names(filled_table)) "ref_fasta" else "fasta_b"
+  query_column <- if ("query_fasta" %in% names(filled_table)) "query_fasta" else "fasta_a"
+  reference_column <- if ("ref_fasta" %in% names(filled_table)) "ref_fasta" else "fasta_b"
   if ("ggdc_d4" %in% names(filled_table)) {
     filled_table <- filled_table[is.finite(ggdc_d4)]
   }
   if (nrow(filled_table) > 0L) {
-    excluded_keys <- build_canonical_pair_key(filled_table[[query_col]], filled_table[[ref_col]])
+    excluded_keys <- build_canonical_pair_key(filled_table[[query_column]], filled_table[[reference_column]])
   }
 }
 
@@ -208,10 +208,10 @@ directed_reverse <- candidate_edges[, .(
 )]
 all_incident <- rbind(directed_forward, directed_reverse)
 
-max_refs <- cli_options$`max-refs-per-hub`
-target_s1_quota <- max(1L, as.integer(round(0.45 * max_refs)))
-target_s2_quota <- max(1L, as.integer(round(0.40 * max_refs)))
-target_s3_quota <- max(1L, max_refs - target_s1_quota - target_s2_quota)
+max_references <- cli_options$`max-refs-per-hub`
+target_s1_quota <- max(1L, as.integer(round(0.45 * max_references)))
+target_s2_quota <- max(1L, as.integer(round(0.40 * max_references)))
+target_s3_quota <- max(1L, max_references - target_s1_quota - target_s2_quota)
 
 # Lookup for inter-hub ANI check (>= 95% ANI counts as same species complex)
 full_ani_lookup <- edge_table[ani_percent >= 95.0, .(pair_key, ani_percent)]
@@ -307,7 +307,7 @@ for (hub_step in seq_len(cli_options$`num-hubs`)) {
 
   for (candidate_hub in active_candidates) {
     hub_edges <- remaining_incident[hub_file == candidate_hub]
-    bundle_table <- select_hub_bundle(hub_edges, max_refs, covered_bins)
+    bundle_table <- select_hub_bundle(hub_edges, max_references, covered_bins)
     if (nrow(bundle_table) == 0L) next
 
     bundle_bins_s1 <- unique(bundle_table[stratum == "S1_upper_75_98_dddh"]$ani_bin)
@@ -396,7 +396,7 @@ summary_payload <- list(
   selection_parameters = list(
     num_hubs_requested = cli_options$`num-hubs`,
     num_hubs_selected = length(selected_bundles),
-    max_refs_per_hub = max_refs,
+    max_refs_per_hub = max_references,
     min_af = cli_options$`min-af`
   ),
   selected_summary = list(

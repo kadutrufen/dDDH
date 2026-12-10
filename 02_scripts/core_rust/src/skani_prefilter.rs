@@ -68,7 +68,7 @@ pub fn query_skani_version(skani_binary: &Path) -> String {
     }
 }
 
-fn hash_from_staged_path(raw_path: &str) -> String {
+fn extract_hash_from_staged_path(raw_path: &str) -> String {
     let staged_path = Path::new(raw_path.trim());
     staged_path
         .file_stem()
@@ -90,18 +90,18 @@ pub fn compute_skani_pairwise(
         return Ok(skani_hits);
     }
 
-    let skani_staging_dir = working_directory.join("skani_staging");
-    fs::create_dir_all(&skani_staging_dir).map_err(|io_error| {
+    let skani_staging_directory = working_directory.join("skani_staging");
+    fs::create_dir_all(&skani_staging_directory).map_err(|io_error| {
         format!(
             "Failed creating skani staging dir {}: {}",
-            skani_staging_dir.display(),
+            skani_staging_directory.display(),
             io_error
         )
     })?;
 
     let mut staged_fasta_paths: Vec<PathBuf> = Vec::with_capacity(genome_list.len());
     for genome_qc in genome_list {
-        let staged_path = skani_staging_dir.join(format!("{}.fna", genome_qc.genome_sha256));
+        let staged_path = skani_staging_directory.join(format!("{}.fna", genome_qc.genome_sha256));
         if !staged_path.is_file() {
             stage_canonical_fasta_from_source(genome_qc, &staged_path)?;
         }
@@ -151,7 +151,7 @@ pub fn compute_skani_pairwise(
         return Ok(skani_hits);
     }
 
-    let fasta_list_path = skani_staging_dir.join("fasta_list.txt");
+    let fasta_list_path = skani_staging_directory.join("fasta_list.txt");
     {
         let mut list_file = fs::File::create(&fasta_list_path).map_err(|io_error| {
             format!(
@@ -203,8 +203,8 @@ pub fn compute_skani_pairwise(
         if columns.len() < 5 {
             continue;
         }
-        let reference_file_hash = hash_from_staged_path(columns[0]);
-        let query_file_hash = hash_from_staged_path(columns[1]);
+        let reference_file_hash = extract_hash_from_staged_path(columns[0]);
+        let query_file_hash = extract_hash_from_staged_path(columns[1]);
         if let (Ok(ani_val), Ok(af_ref_val), Ok(af_query_val)) = (
             columns[2].trim().parse::<f64>(),
             columns[3].trim().parse::<f64>(),

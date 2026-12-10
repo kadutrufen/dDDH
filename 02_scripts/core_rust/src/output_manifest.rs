@@ -551,7 +551,7 @@ pub fn write_run_manifest(
             ManifestEngineConfig::Blast(blast_config) => (
                 "blastn",
                 blast_config.threads_per_blast,
-                blast_config.parameter_hash(),
+                blast_config.compute_parameter_hash(),
                 blast_config.trim_mode.as_str(),
                 blast_config.length_metric.as_str(),
                 blast_config.minimum_hsp_length,
@@ -559,13 +559,13 @@ pub fn write_run_manifest(
             ManifestEngineConfig::Nucmer(mummer_config) => (
                 "nucmer",
                 mummer_config.threads_per_worker,
-                mummer_config.parameter_hash(),
-                mummer_config.effective_trim_mode().as_str(),
+                mummer_config.compute_parameter_hash(),
+                mummer_config.resolve_effective_trim_mode().as_str(),
                 mummer_config.length_metric.as_str(),
                 mummer_config.minimum_hsp_length,
             ),
         };
-    let format_nullable_str = |optional_text: Option<&str>| -> String {
+    let format_nullable_string = |optional_text: Option<&str>| -> String {
         optional_text
             .map(|text_val| format!("\"{}\"", escape_json_string(text_val)))
             .unwrap_or_else(|| "null".to_string())
@@ -580,25 +580,25 @@ pub fn write_run_manifest(
     writeln!(
         buffered_writer,
         "  \"blastn_version\": {},",
-        format_nullable_str(blastn_version)
+        format_nullable_string(blastn_version)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
         "  \"makeblastdb_version\": {},",
-        format_nullable_str(makeblastdb_version)
+        format_nullable_string(makeblastdb_version)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
         "  \"nucmer_version\": {},",
-        format_nullable_str(nucmer_version)
+        format_nullable_string(nucmer_version)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(
         buffered_writer,
         "  \"skani_version\": {},",
-        format_nullable_str(skani_version)
+        format_nullable_string(skani_version)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(buffered_writer, "  \"parallelism\": {{")
@@ -713,7 +713,7 @@ pub fn write_run_manifest(
     writeln!(
         buffered_writer,
         "    \"calibration_status\": {},",
-        format_nullable_str(calibration_status_opt)
+        format_nullable_string(calibration_status_opt)
     )
     .map_err(|io_error| format!("Write error: {}", io_error))?;
     writeln!(buffered_writer, "    \"ani_enabled\": {},", ani_enabled)

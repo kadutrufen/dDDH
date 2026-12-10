@@ -87,7 +87,7 @@ process RUN_BATCH_CHUNK {
     if (!(preset_name in ["ggdc3", "legacy-w11"])) {
         error "Invalid --preset '${preset_name}'. Expected 'ggdc3' or 'legacy-w11'."
     }
-    def cache_root_dir = (System.getenv('SCRATCHDIR') && params.use_scratch_cache)
+    def cache_root_directory = (System.getenv('SCRATCHDIR') && params.use_scratch_cache)
         ? "\$SCRATCHDIR/dddh_cache"
         : "${params.cache_dir}"
     def ani_flag = params.ani.toString().toBoolean() ? "--ani" : ""
@@ -113,23 +113,23 @@ process RUN_BATCH_CHUNK {
     def resolved_dust = (params.dust != null && params.dust.toString().trim() != "")
         ? params.dust.toString()
         : "no"
-    def resolved_soft_mask = (params.soft_masking != null && params.soft_masking.toString().trim() != "")
+    def resolved_soft_masking = (params.soft_masking != null && params.soft_masking.toString().trim() != "")
         ? params.soft_masking.toString()
         : "false"
     def bootstrap_flag = params.bootstrap.toString().toInteger() > 0
         ? "--bootstrap ${params.bootstrap}"
         : ""
-    def min_mean_cov_flag = "--min-mean-cov ${params.min_mean_cov}"
+    def min_mean_coverage_flag = "--min-mean-cov ${params.min_mean_cov}"
     def min_hsp_total_bp_flag = params.min_hsp_total_bp.toString().toLong() > 0L
         ? "--min-hsp-total-bp ${params.min_hsp_total_bp}"
         : ""
     """
-    mkdir -p "${cache_root_dir}"
+    mkdir -p "${cache_root_directory}"
     "${params.dddh_bin}" batch \
       --manifest-in "${chunk_tsv}" \
       --out "${chunk_tsv.baseName}.dddh.tsv" \
       --manifest "${chunk_tsv.baseName}.manifest.json" \
-      --cache-dir "${cache_root_dir}" \
+      --cache-dir "${cache_root_directory}" \
       --jobs 1 \
       ${engine_flag} \
       --threads-per-blast ${params.threads_per_blast} \
@@ -137,9 +137,9 @@ process RUN_BATCH_CHUNK {
       --hsp-len-metric "${resolved_hsp_metric}" \
       --evalue "${params.evalue}" \
       --dust "${resolved_dust}" \
-      --soft-masking "${resolved_soft_mask}" \
+      --soft-masking "${resolved_soft_masking}" \
       ${word_size_flag} ${bootstrap_flag} \
-      ${min_mean_cov_flag} ${min_hsp_total_bp_flag} \
+      ${min_mean_coverage_flag} ${min_hsp_total_bp_flag} \
       ${ani_flag} ${prefilter_ani_flag} ${prefilter_af_flag}
     """
 }

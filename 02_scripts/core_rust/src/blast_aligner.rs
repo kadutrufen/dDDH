@@ -12,7 +12,7 @@ use crate::fasta_parser::{stage_canonical_fasta_from_source, GenomeQualityContro
 use crate::hsp_trimming::{
     resolve_overlaps, DirectionalStats, HspLengthMetric, HspRecord, TrimMode,
 };
-use crate::sha256_digest::sha256_str;
+use crate::sha256_digest::compute_sha256_string;
 
 static TEMP_DIR_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -39,7 +39,7 @@ pub struct BlastConfig {
 
 impl BlastConfig {
     /// Alignment-only parameter string excluding post-BLAST overlap trimming and length metrics.
-    pub fn alignment_parameter_string(&self) -> String {
+    pub fn build_alignment_parameter_string(&self) -> String {
         format!(
             "engine=blastn;task={};evalue={};word_size={};dust={};soft_masking={};max_target_seqs={};extra={}",
             self.task,
@@ -54,22 +54,22 @@ impl BlastConfig {
         )
     }
 
-    pub fn alignment_parameter_hash(&self) -> String {
-        sha256_str(&self.alignment_parameter_string())
+    pub fn compute_alignment_parameter_hash(&self) -> String {
+        compute_sha256_string(&self.build_alignment_parameter_string())
     }
 
-    pub fn parameter_string(&self) -> String {
+    pub fn build_parameter_string(&self) -> String {
         format!(
             "{};trim_mode={};len_metric={};min_hsp_len={}",
-            self.alignment_parameter_string(),
+            self.build_alignment_parameter_string(),
             self.trim_mode.as_str(),
             self.length_metric.as_str(),
             self.minimum_hsp_length
         )
     }
 
-    pub fn parameter_hash(&self) -> String {
-        sha256_str(&self.parameter_string())
+    pub fn compute_parameter_hash(&self) -> String {
+        compute_sha256_string(&self.build_parameter_string())
     }
 }
 
@@ -318,8 +318,8 @@ pub fn stream_blastn_directional(
     blast_config: &BlastConfig,
 ) -> Result<DirectionalRunTiming, String> {
     let hsp_cache_target: Option<PathBuf> = blast_config.hsp_cache_dir.as_ref().map(|cache_root| {
-        let alignment_hash = blast_config.alignment_parameter_hash();
-        let directional_key = sha256_str(&format!(
+        let alignment_hash = blast_config.compute_alignment_parameter_hash();
+        let directional_key = compute_sha256_string(&format!(
             "{}->{}:{}",
             query_genome_hash, subject_genome_hash, alignment_hash
         ));
@@ -534,7 +534,7 @@ pub fn stream_blastn_directional(
 mod tests {
     use super::*;
 
-    fn sample_blast_config() -> BlastConfig {
+    fn build_sample_blast_config() -> BlastConfig {
         BlastConfig {
             blastn_binary: PathBuf::from("blastn"),
             makeblastdb_binary: PathBuf::from("makeblastdb"),
@@ -555,26 +555,26 @@ mod tests {
 
     #[test]
     fn test_alignment_parameter_hash_invariant_across_trim_and_metric() {
-        let baseline_config = sample_blast_config();
-        let mut alt_trim_config = sample_blast_config();
+        let baseline_config = build_sample_blast_config();
+        let mut alt_trim_config = build_sample_blast_config();
         alt_trim_config.trim_mode = TrimMode::IntervalProportional;
         alt_trim_config.length_metric = HspLengthMetric::AlignmentLength;
         alt_trim_config.minimum_hsp_length = 25;
 
         assert_eq!(
-            baseline_config.alignment_parameter_hash(),
-            alt_trim_config.alignment_parameter_hash()
+            baseline_config.compute_alignment_parameter_hash(),
+            alt_trim_config.compute_alignment_parameter_hash()
         );
         assert_ne!(
-            baseline_config.parameter_hash(),
-            alt_trim_config.parameter_hash()
+            baseline_config.compute_parameter_hash(),
+            alt_trim_config.compute_parameter_hash()
         );
 
-        let mut alt_word_config = sample_blast_config();
+        let mut alt_word_config = build_sample_blast_config();
         alt_word_config.word_size = Some(38);
         assert_ne!(
-            baseline_config.alignment_parameter_hash(),
-            alt_word_config.alignment_parameter_hash()
+            baseline_config.compute_alignment_parameter_hash(),
+            alt_word_config.compute_alignment_parameter_hash()
         );
     }
 
@@ -644,7 +644,7 @@ mod tests {
             };
             let _unused = fasta_content;
             fs::write(&fasta_path, sanitized_content).unwrap();
-            let parsed_qc = crate::fasta_parser::parse_fasta_qc(&fasta_path).unwrap();
+            let parsed_qc = crate::fasta_parser::parse_fasta_quality_control(&fasta_path).unwrap();
             genome_qcs.push(parsed_qc);
         }
         genome_qcs
@@ -684,17 +684,17 @@ mod tests {
         }
 
         for genome_qc in &genome_qcs {
-            let genome_dir = staging_root.join(&genome_qc.genome_sha256);
-            assert!(genome_dir.join(".ready").is_file());
-            assert!(genome_dir.join("genome.fna").is_file());
+            let genome_directory = staging_root.join(&genome_qc.genome_sha256);
+            assert!(genome_directory.join(".ready").is_file());
+            assert!(genome_directory.join("genome.fna").is_file());
         }
 
-        let leftover_tmp_count = fs::read_dir(&staging_root)
+        let leftover_temp_count = fs::read_dir(&staging_root)
             .unwrap()
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(".tmp."))
             .count();
-        assert_eq!(leftover_tmp_count, 0);
+        assert_eq!(leftover_temp_count, 0);
     }
 
     #[cfg(unix)]
@@ -725,11 +725,11 @@ mod tests {
                     &genome_qcs[worker_index - 3]
                 };
                 let blastdb_root_ref = &blastdb_root;
-                let mock_bin_ref = &mock_makeblastdb_path;
+                let mock_binary_reference = &mock_makeblastdb_path;
                 let results_mutex_ref = &results_mutex;
                 thread_scope.spawn(move || {
                     let stage_outcome =
-                        ensure_staged_genome(target_genome, blastdb_root_ref, mock_bin_ref);
+                        ensure_staged_genome(target_genome, blastdb_root_ref, mock_binary_reference);
                     results_mutex_ref.lock().unwrap().push(stage_outcome);
                 });
             }
@@ -743,17 +743,17 @@ mod tests {
         }
 
         for genome_qc in &genome_qcs {
-            let genome_dir = blastdb_root.join(&genome_qc.genome_sha256);
-            assert!(genome_dir.join(".ready").is_file());
-            assert!(genome_dir.join("genome.fna").is_file());
-            assert!(genome_dir.join("blastdb.nsq").is_file());
+            let genome_directory = blastdb_root.join(&genome_qc.genome_sha256);
+            assert!(genome_directory.join(".ready").is_file());
+            assert!(genome_directory.join("genome.fna").is_file());
+            assert!(genome_directory.join("blastdb.nsq").is_file());
         }
 
-        let leftover_tmp_count = fs::read_dir(&blastdb_root)
+        let leftover_temp_count = fs::read_dir(&blastdb_root)
             .unwrap()
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(".tmp."))
             .count();
-        assert_eq!(leftover_tmp_count, 0);
+        assert_eq!(leftover_temp_count, 0);
     }
 }

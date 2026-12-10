@@ -87,10 +87,10 @@ MICROBACT_INPUTS="${REPO_ROOT}/04_results/cohorts/microbacterium/input_genomes.t
 SKANI_ALL_TSV="${REPO_ROOT}/04_results/cohorts/skani_all_895_genomes.tsv"
 
 mkdir -p "${BENCH_OUT_DIR}" "${LADDER_DIR}"
-cleanup_bench_scratch() {
+cleanup_benchmark_scratch() {
   rm -rf "${BENCH_SCRATCH_DIR}"
 }
-trap cleanup_bench_scratch EXIT
+trap cleanup_benchmark_scratch EXIT
 
 LADDERS_READY=0
 if [[ "${RESUME_MODE}" -eq 1 && -s "${MICROBACT_LADDER_128}" && -s "${STREPTOMYCES_LADDER_128}" && -s "${LADDER_AUDIT_JSON}" ]]; then
@@ -286,14 +286,14 @@ writeLines(microbact_ladder$file_path, file.path(ladder_output_dir, "microbacter
 writeLines(streptomyces_ladder$file_path, file.path(ladder_output_dir, "streptomyces_ladder_128.txt"))
 
 ladder_sizes <- c(2L, 4L, 8L, 16L, 32L, 64L, 128L)
-for (size_val in ladder_sizes) {
+for (genome_size_value in ladder_sizes) {
   writeLines(
-    microbact_ladder$file_path[1:size_val],
-    file.path(ladder_output_dir, sprintf("microbacterium_N%03d.txt", size_val))
+    microbact_ladder$file_path[1:genome_size_value],
+    file.path(ladder_output_dir, sprintf("microbacterium_N%03d.txt", genome_size_value))
   )
   writeLines(
-    streptomyces_ladder$file_path[1:size_val],
-    file.path(ladder_output_dir, sprintf("streptomyces_N%03d.txt", size_val))
+    streptomyces_ladder$file_path[1:genome_size_value],
+    file.path(ladder_output_dir, sprintf("streptomyces_N%03d.txt", genome_size_value))
   )
 }
 
@@ -494,21 +494,21 @@ start_ns <- as.numeric(cli_args[5])
 end_ns <- as.numeric(cli_args[6])
 scaling_tsv_path <- cli_args[7]
 
-manifest_obj <- fromJSON(manifest_path)
-genomes_df <- as.data.table(manifest_obj$genomes)
-mean_genome_mb <- mean(genomes_df$total_len) / 1e6
+manifest_object <- fromJSON(manifest_path)
+genomes_table <- as.data.table(manifest_object$genomes)
+mean_genome_mb <- mean(genomes_table$total_len) / 1e6
 
 expected_pairs <- (genome_count * (genome_count - 1L)) %/% 2L
-total_pairs <- as.integer(manifest_obj$summary$pairs_evaluated)
+total_pairs <- as.integer(manifest_object$summary$pairs_evaluated)
 if (total_pairs != expected_pairs) {
   stop(sprintf("Pair count mismatch for %s N=%d: got %d expected %d", track_name, genome_count, total_pairs, expected_pairs))
 }
-failed_count <- if (!is.null(manifest_obj$summary$status_counts$FAILED)) as.integer(manifest_obj$summary$status_counts$FAILED) else 0L
+failed_count <- if (!is.null(manifest_object$summary$status_counts$FAILED)) as.integer(manifest_object$summary$status_counts$FAILED) else 0L
 if (failed_count > 0L) {
   stop(sprintf("Detected %d FAILED pair(s) in %s N=%d", failed_count, track_name, genome_count))
 }
-ok_pairs <- if (!is.null(manifest_obj$summary$status_counts$OK)) as.integer(manifest_obj$summary$status_counts$OK) else 0L
-prefiltered_pairs <- as.integer(manifest_obj$summary$prefiltered_pairs)
+ok_pairs <- if (!is.null(manifest_object$summary$status_counts$OK)) as.integer(manifest_object$summary$status_counts$OK) else 0L
+prefiltered_pairs <- as.integer(manifest_object$summary$prefiltered_pairs)
 pass_rate_pct <- 100.0 * ok_pairs / total_pairs
 
 wall_clock_sec <- (end_ns - start_ns) / 1e9
@@ -526,12 +526,12 @@ cpu_pct <- if (length(cpu_matches) > 0L) {
   NA_real_
 }
 
-fasta_qc_ms <- as.numeric(manifest_obj$timings_ms$fasta_qc_ms)
-skani_ms <- as.numeric(manifest_obj$timings_ms$skani_ms)
-makedb_ms <- as.numeric(manifest_obj$timings_ms$makedb_ms)
-align_ms_sum <- as.numeric(manifest_obj$timings_ms$align_ms_sum)
-hsp_trim_ms_sum <- as.numeric(manifest_obj$timings_ms$hsp_trim_ms_sum)
-bootstrap_ms_sum <- as.numeric(manifest_obj$timings_ms$bootstrap_ms_sum)
+fasta_qc_ms <- as.numeric(manifest_object$timings_ms$fasta_qc_ms)
+skani_ms <- as.numeric(manifest_object$timings_ms$skani_ms)
+makedb_ms <- as.numeric(manifest_object$timings_ms$makedb_ms)
+align_ms_sum <- as.numeric(manifest_object$timings_ms$align_ms_sum)
+hsp_trim_ms_sum <- as.numeric(manifest_object$timings_ms$hsp_trim_ms_sum)
+bootstrap_ms_sum <- as.numeric(manifest_object$timings_ms$bootstrap_ms_sum)
 
 sec_per_total_pair <- wall_clock_sec / total_pairs
 sec_per_ok_pair <- if (ok_pairs > 0L) wall_clock_sec / ok_pairs else NA_real_
@@ -582,11 +582,11 @@ start_ns <- as.numeric(cli_args[7])
 end_ns <- as.numeric(cli_args[8])
 staging_tsv_path <- cli_args[9]
 
-manifest_obj <- fromJSON(manifest_path)
-results_dt <- fread(out_tsv_path)
-ok_dt <- results_dt[status == "OK"]
-staged_genomes <- uniqueN(c(ok_dt$hash_query, ok_dt$hash_ref))
-makedb_ms <- as.numeric(manifest_obj$timings_ms$makedb_ms)
+manifest_object <- fromJSON(manifest_path)
+results_table <- fread(out_tsv_path)
+ok_results_table <- results_table[status == "OK"]
+staged_genomes <- uniqueN(c(ok_results_table$hash_query, ok_results_table$hash_ref))
+makedb_ms <- as.numeric(manifest_object$timings_ms$makedb_ms)
 wall_clock_sec <- (end_ns - start_ns) / 1e9
 
 row_line <- sprintf(
@@ -646,11 +646,11 @@ ladder_dir <- cli_args[4]
 scaling_tsv_path <- cli_args[5]
 staging_tsv_path <- cli_args[6]
 
-scaling_dt <- fread(scaling_tsv_path)
-matched_row <- scaling_dt[track == "microbacterium_prefiltered" & n_genomes == staging_size][1L]
-staging_dt <- fread(staging_tsv_path)
-j1_row <- staging_dt[n_genomes == staging_size & jobs == 1L][1L]
-staged_count <- if (nrow(j1_row) == 1L) j1_row$staged_genomes[1L] else staging_size
+scaling_table <- fread(scaling_tsv_path)
+matched_row <- scaling_table[track == "microbacterium_prefiltered" & n_genomes == staging_size][1L]
+staging_table <- fread(staging_tsv_path)
+single_job_row <- staging_table[n_genomes == staging_size & jobs == 1L][1L]
+staged_count <- if (nrow(single_job_row) == 1L) single_job_row$staged_genomes[1L] else staging_size
 
 row_line <- sprintf(
   "microbacterium_prefiltered\t%d\t%d\t%d\t%d\t%.0f\t%.4f\tNA\tNA",
@@ -691,42 +691,42 @@ track_levels <- c(
   "streptomyces_unprefiltered"
 )
 
-scaling_dt <- fread(scaling_tsv_path)
-scaling_dt[, track_order := match(track, track_levels)]
-setorder(scaling_dt, track_order, n_genomes)
-scaling_dt <- scaling_dt[!duplicated(paste(track, n_genomes))]
-scaling_dt[, track_order := NULL]
-fwrite(scaling_dt, scaling_tsv_path, sep = "\t", na = "NA", quote = FALSE)
+scaling_table <- fread(scaling_tsv_path)
+scaling_table[, track_order := match(track, track_levels)]
+setorder(scaling_table, track_order, n_genomes)
+scaling_table <- scaling_table[!duplicated(paste(track, n_genomes))]
+scaling_table[, track_order := NULL]
+fwrite(scaling_table, scaling_tsv_path, sep = "\t", na = "NA", quote = FALSE)
 
-staging_dt <- fread(staging_tsv_path, na.strings = "NA")
-staging_dt[, makedb_speedup_vs_j1 := as.numeric(makedb_speedup_vs_j1)]
-staging_dt[, wall_speedup_vs_j1 := as.numeric(wall_speedup_vs_j1)]
-for (size_val in unique(staging_dt$n_genomes)) {
-  j1_mask <- staging_dt$n_genomes == size_val & staging_dt$jobs == 1L
-  if (any(j1_mask)) {
-    j1_makedb <- staging_dt$makedb_ms[j1_mask][1L]
-    j1_wall <- staging_dt$wall_clock_sec[j1_mask][1L]
-    size_mask <- staging_dt$n_genomes == size_val
-    staging_dt[size_mask, makedb_speedup_vs_j1 := round(j1_makedb / makedb_ms, 3)]
-    staging_dt[size_mask, wall_speedup_vs_j1 := round(j1_wall / wall_clock_sec, 3)]
+staging_table <- fread(staging_tsv_path, na.strings = "NA")
+staging_table[, makedb_speedup_vs_j1 := as.numeric(makedb_speedup_vs_j1)]
+staging_table[, wall_speedup_vs_j1 := as.numeric(wall_speedup_vs_j1)]
+for (genome_size_value in unique(staging_table$n_genomes)) {
+  single_job_mask <- staging_table$n_genomes == genome_size_value & staging_table$jobs == 1L
+  if (any(single_job_mask)) {
+    single_job_makedb_ms <- staging_table$makedb_ms[single_job_mask][1L]
+    single_job_wall_sec <- staging_table$wall_clock_sec[single_job_mask][1L]
+    size_mask <- staging_table$n_genomes == genome_size_value
+    staging_table[size_mask, makedb_speedup_vs_j1 := round(single_job_makedb_ms / makedb_ms, 3)]
+    staging_table[size_mask, wall_speedup_vs_j1 := round(single_job_wall_sec / wall_clock_sec, 3)]
   }
 }
-setorder(staging_dt, n_genomes, jobs)
-fwrite(staging_dt, staging_tsv_path, sep = "\t", na = "NA", quote = FALSE)
+setorder(staging_table, n_genomes, jobs)
+fwrite(staging_table, staging_tsv_path, sep = "\t", na = "NA", quote = FALSE)
 
 power_law_list <- list()
-for (track_name in unique(scaling_dt$track)) {
-  sub_dt <- scaling_dt[track == track_name & n_genomes >= 16L & wall_clock_sec > 0]
-  if (nrow(sub_dt) >= 2L) {
-    power_fit <- lm(log(wall_clock_sec) ~ log(n_genomes), data = sub_dt)
+for (track_name in unique(scaling_table$track)) {
+  subset_table <- scaling_table[track == track_name & n_genomes >= 16L & wall_clock_sec > 0]
+  if (nrow(subset_table) >= 2L) {
+    power_fit <- lm(log(wall_clock_sec) ~ log(n_genomes), data = subset_table)
     coef_table <- summary(power_fit)$coefficients
     alpha_est <- unname(coef_table["log(n_genomes)", "Estimate"])
     alpha_se <- unname(coef_table["log(n_genomes)", "Std. Error"])
     alpha_ci <- unname(confint(power_fit)["log(n_genomes)", ])
     power_law_list[[track_name]] <- list(
-      fit_n_min = min(sub_dt$n_genomes),
-      fit_n_max = max(sub_dt$n_genomes),
-      n_points = nrow(sub_dt),
+      fit_n_min = min(subset_table$n_genomes),
+      fit_n_max = max(subset_table$n_genomes),
+      n_points = nrow(subset_table),
       alpha = alpha_est,
       alpha_se = alpha_se,
       alpha_ci95_low = alpha_ci[1L],
@@ -737,17 +737,17 @@ for (track_name in unique(scaling_dt$track)) {
 }
 
 compute_prefilter_speedup <- function(cohort_prefix, target_size) {
-  pref_row <- scaling_dt[track == paste0(cohort_prefix, "_prefiltered") & n_genomes == target_size]
-  unpf_row <- scaling_dt[track == paste0(cohort_prefix, "_unprefiltered") & n_genomes == target_size]
-  if (nrow(pref_row) == 1L && nrow(unpf_row) == 1L) {
+  prefiltered_row <- scaling_table[track == paste0(cohort_prefix, "_prefiltered") & n_genomes == target_size]
+  unprefiltered_row <- scaling_table[track == paste0(cohort_prefix, "_unprefiltered") & n_genomes == target_size]
+  if (nrow(prefiltered_row) == 1L && nrow(unprefiltered_row) == 1L) {
     return(list(
       n_genomes = target_size,
-      prefiltered_wall_sec = pref_row$wall_clock_sec[1L],
-      unprefiltered_wall_sec = unpf_row$wall_clock_sec[1L],
-      speedup_x = unpf_row$wall_clock_sec[1L] / pref_row$wall_clock_sec[1L],
-      ok_pairs_prefiltered = pref_row$ok_pairs[1L],
-      total_pairs = pref_row$total_pairs[1L],
-      pass_rate_pct = pref_row$pass_rate_pct[1L]
+      prefiltered_wall_sec = prefiltered_row$wall_clock_sec[1L],
+      unprefiltered_wall_sec = unprefiltered_row$wall_clock_sec[1L],
+      speedup_x = unprefiltered_row$wall_clock_sec[1L] / prefiltered_row$wall_clock_sec[1L],
+      ok_pairs_prefiltered = prefiltered_row$ok_pairs[1L],
+      total_pairs = prefiltered_row$total_pairs[1L],
+      pass_rate_pct = prefiltered_row$pass_rate_pct[1L]
     ))
   }
   NULL
@@ -771,12 +771,12 @@ summary_payload <- list(
     streptomyces_n64 = compute_prefilter_speedup("streptomyces", 64L),
     streptomyces_n128 = compute_prefilter_speedup("streptomyces", 128L)
   ),
-  parallel_staging_speedup = staging_dt,
+  parallel_staging_speedup = staging_table,
   ladder_composition = ladder_audit,
-  scaling_rows = scaling_dt
+  scaling_rows = scaling_table
 )
 write_json(summary_payload, summary_json_path, auto_unbox = TRUE, pretty = TRUE)
-cat(sprintf("[benchmark_genome_scaling] Wrote %d rows -> %s\n", nrow(scaling_dt), scaling_tsv_path))
+cat(sprintf("[benchmark_genome_scaling] Wrote %d rows -> %s\n", nrow(scaling_table), scaling_tsv_path))
 cat(sprintf("[benchmark_genome_scaling] Wrote staging checks -> %s\n", staging_tsv_path))
 cat(sprintf("[benchmark_genome_scaling] Wrote summary -> %s\n", summary_json_path))
 RSCRIPT

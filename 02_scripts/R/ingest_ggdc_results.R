@@ -164,14 +164,14 @@ read_single_ggdc_file <- function(csv_file_path) {
   skip_line_count <- 1L
   if (is_two_row_grouped_header) {
     skip_line_count <- 2L
-    max_cols <- max(length(first_row_norm), length(second_row_norm))
-    length(first_row_norm) <- max_cols
-    length(second_row_norm) <- max_cols
+    max_columns <- max(length(first_row_norm), length(second_row_norm))
+    length(first_row_norm) <- max_columns
+    length(second_row_norm) <- max_columns
     active_group <- ""
-    combined_headers <- character(max_cols)
-    for (col_index in seq_len(max_cols)) {
+    combined_headers <- character(max_columns)
+    for (col_index in seq_len(max_columns)) {
       top_token <- first_row_norm[col_index]
-      sub_token <- second_row_norm[col_index]
+      sub_header_token <- second_row_norm[col_index]
       if (!is.na(top_token) && nzchar(top_token)) {
         if (grepl("formula_?1|\\bd0\\b", top_token)) {
           active_group <- "f1"
@@ -183,14 +183,14 @@ read_single_ggdc_file <- function(csv_file_path) {
           active_group <- ""
         }
       }
-      if (!is.na(sub_token) && nzchar(sub_token)) {
-        is_formula_subcol <- sub_token %in% c(
+      if (!is.na(sub_header_token) && nzchar(sub_header_token)) {
+        is_formula_subcol <- sub_header_token %in% c(
           "ddh", "dddh", "model_c_i", "c_i", "ci", "distance", "prob_ddh_70", "prob_dddh_70"
-        ) || grepl("^prob", sub_token)
+        ) || grepl("^prob", sub_header_token)
         combined_headers[col_index] <- if (nzchar(active_group) && is_formula_subcol) {
-          paste0(active_group, "_", sub_token)
+          paste0(active_group, "_", sub_header_token)
         } else {
-          sub_token
+          sub_header_token
         }
       } else if (!is.na(top_token) && nzchar(top_token)) {
         combined_headers[col_index] <- top_token
@@ -239,17 +239,17 @@ read_single_ggdc_file <- function(csv_file_path) {
   }
   setnames(parsed_table, unique_headers)
 
-  query_col_index <- find_first_matching_column(
+  query_column_index <- find_first_matching_column(
     unique_headers,
     c("query_genome", "query", "query_fasta", "query_label", "fasta_a"),
     c("^query")
   )
-  ref_col_index <- find_first_matching_column(
+  reference_column_index <- find_first_matching_column(
     unique_headers,
     c("reference_genome", "reference", "subject_genome", "ref_genome", "ref_fasta", "ref_label", "fasta_b"),
     c("^ref", "^subject")
   )
-  if (is.na(query_col_index) || is.na(ref_col_index)) {
+  if (is.na(query_column_index) || is.na(reference_column_index)) {
     stop(sprintf(
       "Could not identify query and reference columns in '%s' (headers: %s).",
       csv_file_path,
@@ -326,7 +326,7 @@ read_single_ggdc_file <- function(csv_file_path) {
     c("g_?c.*diff")
   )
 
-  extract_ci_pair <- function(combined_index, low_name, high_name) {
+  extract_confidence_interval_pair <- function(combined_index, low_name, high_name) {
     if (!is.na(combined_index)) {
       return(parse_confidence_interval_bounds(parsed_table[[combined_index]]))
     }
@@ -338,19 +338,19 @@ read_single_ggdc_file <- function(csv_file_path) {
     )
   }
 
-  f1_ci_bounds <- extract_ci_pair(f1_ci_index, "ggdc_ci_low_f1", "ggdc_ci_high_f1")
-  f2_ci_bounds <- extract_ci_pair(f2_ci_index, "ggdc_ci_low_f2", "ggdc_ci_high_f2")
-  f3_ci_bounds <- extract_ci_pair(f3_ci_index, "ggdc_ci_low_f3", "ggdc_ci_high_f3")
+  f1_ci_bounds <- extract_confidence_interval_pair(f1_ci_index, "ggdc_ci_low_f1", "ggdc_ci_high_f1")
+  f2_ci_bounds <- extract_confidence_interval_pair(f2_ci_index, "ggdc_ci_low_f2", "ggdc_ci_high_f2")
+  f3_ci_bounds <- extract_confidence_interval_pair(f3_ci_index, "ggdc_ci_low_f3", "ggdc_ci_high_f3")
 
-  raw_query_names <- trimws(parsed_table[[query_col_index]])
-  raw_ref_names <- trimws(parsed_table[[ref_col_index]])
-  non_empty_mask <- nzchar(raw_query_names) & nzchar(raw_ref_names)
+  raw_query_names <- trimws(parsed_table[[query_column_index]])
+  raw_reference_names <- trimws(parsed_table[[reference_column_index]])
+  non_empty_mask <- nzchar(raw_query_names) & nzchar(raw_reference_names)
   parsed_table <- parsed_table[non_empty_mask]
   if (nrow(parsed_table) == 0L) {
     return(data.table())
   }
 
-  pick_numeric_col <- function(column_index) {
+  select_numeric_column <- function(column_index) {
     if (is.na(column_index)) {
       rep(NA_real_, nrow(parsed_table))
     } else {
@@ -361,24 +361,24 @@ read_single_ggdc_file <- function(csv_file_path) {
   data.table(
     source_file = basename(csv_file_path),
     ggdc_query_raw = raw_query_names[non_empty_mask],
-    ggdc_ref_raw = raw_ref_names[non_empty_mask],
-    .pair_key = build_canonical_pair_key(raw_query_names[non_empty_mask], raw_ref_names[non_empty_mask]),
-    ggdc_d0 = pick_numeric_col(f1_dist_index),
-    ggdc_dddh_f1 = pick_numeric_col(f1_dddh_index),
+    ggdc_ref_raw = raw_reference_names[non_empty_mask],
+    .pair_key = build_canonical_pair_key(raw_query_names[non_empty_mask], raw_reference_names[non_empty_mask]),
+    ggdc_d0 = select_numeric_column(f1_dist_index),
+    ggdc_dddh_f1 = select_numeric_column(f1_dddh_index),
     ggdc_ci_low_f1 = f1_ci_bounds$low[non_empty_mask],
     ggdc_ci_high_f1 = f1_ci_bounds$high[non_empty_mask],
-    ggdc_prob70_f1 = pick_numeric_col(f1_prob70_index),
-    ggdc_d4 = pick_numeric_col(f2_dist_index),
-    ggdc_dddh_f2 = pick_numeric_col(f2_dddh_index),
+    ggdc_prob70_f1 = select_numeric_column(f1_prob70_index),
+    ggdc_d4 = select_numeric_column(f2_dist_index),
+    ggdc_dddh_f2 = select_numeric_column(f2_dddh_index),
     ggdc_ci_low_f2 = f2_ci_bounds$low[non_empty_mask],
     ggdc_ci_high_f2 = f2_ci_bounds$high[non_empty_mask],
-    ggdc_prob70_f2 = pick_numeric_col(f2_prob70_index),
-    ggdc_d6 = pick_numeric_col(f3_dist_index),
-    ggdc_dddh_f3 = pick_numeric_col(f3_dddh_index),
+    ggdc_prob70_f2 = select_numeric_column(f2_prob70_index),
+    ggdc_d6 = select_numeric_column(f3_dist_index),
+    ggdc_dddh_f3 = select_numeric_column(f3_dddh_index),
     ggdc_ci_low_f3 = f3_ci_bounds$low[non_empty_mask],
     ggdc_ci_high_f3 = f3_ci_bounds$high[non_empty_mask],
-    ggdc_prob70_f3 = pick_numeric_col(f3_prob70_index),
-    ggdc_delta_gc = pick_numeric_col(delta_gc_index)
+    ggdc_prob70_f3 = select_numeric_column(f3_prob70_index),
+    ggdc_delta_gc = select_numeric_column(delta_gc_index)
   )
 }
 
@@ -421,13 +421,13 @@ if (nrow(raw_ggdc_combined) == 0L) {
 duplicate_groups <- raw_ggdc_combined[, .N, by = .pair_key][N > 1L]
 if (nrow(duplicate_groups) > 0L) {
   for (dup_key in duplicate_groups$.pair_key) {
-    dup_d4_vals <- raw_ggdc_combined[.pair_key == dup_key]$ggdc_d4
-    finite_d4_vals <- dup_d4_vals[is.finite(dup_d4_vals)]
-    if (length(finite_d4_vals) >= 2L && (max(finite_d4_vals) - min(finite_d4_vals)) > 1e-3) {
+    duplicate_d4_values <- raw_ggdc_combined[.pair_key == dup_key]$ggdc_d4
+    finite_d4_values <- duplicate_d4_values[is.finite(duplicate_d4_values)]
+    if (length(finite_d4_values) >= 2L && (max(finite_d4_values) - min(finite_d4_values)) > 1e-3) {
       warning(sprintf(
         "[ingest_ggdc_results.R] Duplicate GGDC rows for '%s' differ on ggdc_d4 (range=%.6f).",
         dup_key,
-        max(finite_d4_vals) - min(finite_d4_vals)
+        max(finite_d4_values) - min(finite_d4_values)
       ))
     }
   }
@@ -442,13 +442,13 @@ deduplicated_ggdc <- unique(raw_ggdc_combined, by = ".pair_key")
 deduplicated_ggdc[, .completeness_score := NULL]
 
 manifest_table <- fread(cli_options$`manifest-in`)
-query_col <- if ("fasta_a" %in% names(manifest_table)) "fasta_a" else "query_fasta"
-ref_col <- if ("fasta_b" %in% names(manifest_table)) "fasta_b" else "ref_fasta"
+query_column <- if ("fasta_a" %in% names(manifest_table)) "fasta_a" else "query_fasta"
+reference_column <- if ("fasta_b" %in% names(manifest_table)) "fasta_b" else "ref_fasta"
 
 manifest_clean <- data.table(
-  .pair_key = build_canonical_pair_key(manifest_table[[query_col]], manifest_table[[ref_col]]),
-  query_fasta = as.character(manifest_table[[query_col]]),
-  ref_fasta = as.character(manifest_table[[ref_col]]),
+  .pair_key = build_canonical_pair_key(manifest_table[[query_column]], manifest_table[[reference_column]]),
+  query_fasta = as.character(manifest_table[[query_column]]),
+  ref_fasta = as.character(manifest_table[[reference_column]]),
   stratum = if ("stratum" %in% names(manifest_table)) as.character(manifest_table$stratum) else "UNSPECIFIED",
   panel_skani_ani = if ("skani_ani" %in% names(manifest_table)) as.numeric(manifest_table$skani_ani) else NA_real_,
   panel_skani_af_min = if ("skani_af_min" %in% names(manifest_table)) as.numeric(manifest_table$skani_af_min) else NA_real_

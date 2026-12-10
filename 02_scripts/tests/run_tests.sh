@@ -18,7 +18,7 @@ SYNTHETIC_DIR="${REPO_ROOT}/01_data/synthetic"
 OUTPUT_DIR="${REPO_ROOT}/04_results/smoke_test"
 
 if [[ "${STRICT_ENV}" -eq 1 ]]; then
-  echo "[1/10] Strict environment mode enabled (no external conda/mamba fallback paths)"
+  echo "[1/12] Strict environment mode enabled (no external conda/mamba fallback paths)"
   unset BLASTN_BIN MAKEBLASTDB_BIN NUCMER_BIN SKANI_BIN || true
   for required_command in dddh dddh-core blastn makeblastdb nucmer skani Rscript sqlite3 nextflow java; do
     if ! command -v "${required_command}" >/dev/null 2>&1; then
@@ -72,7 +72,7 @@ else
   export SKANI_BIN="${SKANI_BIN:-$(resolve_binary_path skani)}"
   DDDH_BIN="${RUST_DIR}/target/release/dddh-core"
   DDDH_WRAPPER_BIN="${REPO_ROOT}/02_scripts/cli/dddh"
-  echo "[1/10] Resolved binaries:"
+  echo "[1/12] Resolved binaries:"
   echo "      dddh:        ${DDDH_WRAPPER_BIN}"
   echo "      blastn:      ${BLASTN_BIN}"
   echo "      makeblastdb: ${MAKEBLASTDB_BIN}"
@@ -80,7 +80,7 @@ else
   echo "      skani:       ${SKANI_BIN}"
 fi
 
-echo "[2/10] Running Rust unit tests..."
+echo "[2/12] Running Rust unit tests..."
 if command -v cargo >/dev/null 2>&1 || [[ -x "${HOME}/.cargo/bin/cargo" ]]; then
   CARGO_BIN="$(command -v cargo 2>/dev/null || echo "${HOME}/.cargo/bin/cargo")"
   (cd "${RUST_DIR}" && "${CARGO_BIN}" test --release)
@@ -95,7 +95,7 @@ rm -rf "${OUTPUT_DIR}"
 mkdir -p "${OUTPUT_DIR}"
 GUARDRAIL_DIR="${OUTPUT_DIR}/guardrail_inputs"
 
-echo "[3/8] Generating deterministic synthetic test genomes..."
+echo "[3/12] Generating deterministic synthetic test genomes..."
 rm -f "${SYNTHETIC_DIR}"/syn_*.fna
 Rscript "${REPO_ROOT}/02_scripts/tests/generate_synthetic.R" \
   --out-dir "${SYNTHETIC_DIR}" \
@@ -109,7 +109,7 @@ FASTA_REORDERED="${SYNTHETIC_DIR}/synthetic_reference_reordered.fna"
 FASTA_REPEATS="${SYNTHETIC_DIR}/synthetic_95pct_extra_repeats.fna"
 FASTA_DIVERGED="${SYNTHETIC_DIR}/synthetic_72pct_partial_gc_shift.fna"
 
-echo "[4/8] Running Milestone 1 pairwise invariants (--no-cache fresh alignments)..."
+echo "[4/12] Running Milestone 1 pairwise invariants (--no-cache fresh alignments)..."
 "${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REFERENCE}" --no-cache \
   --out "${OUTPUT_DIR}/pair_reference_self.tsv" \
   --manifest "${OUTPUT_DIR}/manifest_reference_self.json"
@@ -134,7 +134,7 @@ echo "[4/8] Running Milestone 1 pairwise invariants (--no-cache fresh alignments
 "${DDDH_BIN}" pair --fasta-a "${FASTA_DIVERGED}" --fasta-b "${FASTA_REFERENCE}" --no-cache \
   --out "${OUTPUT_DIR}/pair_diverged_vs_reference.tsv"
 
-echo "[5/8] Testing persistent cache hit, QC protein rejection, skani ANI & prefilter, and multi-pair modes..."
+echo "[5/12] Testing persistent cache hit, QC protein rejection, skani ANI & prefilter, and multi-pair modes..."
 CACHE_ROOT="${OUTPUT_DIR}/cache"
 "${DDDH_BIN}" pair --fasta-a "${FASTA_REFERENCE}" --fasta-b "${FASTA_REPEATS}" --cache-dir "${CACHE_ROOT}" \
   --out "${OUTPUT_DIR}/pair_reference_vs_repeats_cache_miss.tsv"
@@ -192,18 +192,18 @@ printf "%s\n%s\n%s\n" "${FASTA_REORDERED}" "${FASTA_REPEATS}" "${FASTA_DIVERGED}
 for worker_label in jobs1 jobs4; do
   awk -F'\t' '
     NR == 1 {
-      skip_col = 0
-      for (field_idx = 1; field_idx <= NF; field_idx++) {
-        if ($field_idx == "elapsed_ms") {
-          skip_col = field_idx
+      skip_column_index = 0
+      for (field_index = 1; field_index <= NF; field_index++) {
+        if ($field_index == "elapsed_ms") {
+          skip_column_index = field_index
         }
       }
     }
     {
       out_line = ""
-      for (field_idx = 1; field_idx <= NF; field_idx++) {
-        if (field_idx != skip_col) {
-          out_line = (out_line == "" ? $field_idx : out_line "\t" $field_idx)
+      for (field_index = 1; field_index <= NF; field_index++) {
+        if (field_index != skip_column_index) {
+          out_line = (out_line == "" ? $field_index : out_line "\t" $field_index)
         }
       }
       print out_line
@@ -280,7 +280,7 @@ echo "      Testing --engine nucmer backend and pure-Rust --bootstrap 100 invari
   --bootstrap 100 --no-cache \
   --out "${OUTPUT_DIR}/pair_boot_diverged_ba.tsv"
 
-echo "[6/8] Verifying mathematical assertions, skani integration, & SHA-256 provenance via R..."
+echo "[6/12] Verifying mathematical assertions, skani integration, & SHA-256 provenance via R..."
 EXPECTED_REFERENCE_SHA256="$(sha256sum "${FASTA_REFERENCE}" | awk '{print $1}')"
 Rscript - "${OUTPUT_DIR}" "${EXPECTED_REFERENCE_SHA256}" <<'RSCRIPT'
 suppressPackageStartupMessages({
@@ -413,11 +413,11 @@ stopifnot(
 stopifnot(guardrail_manifest$summary$qc_flag_counts$LOW_COVERAGE_D4_UNRELIABLE >= 1L)
 
 # 10b. Verify --jobs 1 vs --jobs 4 LPT determinism (exact caller row order + identical values)
-lpt_jobs1_df <- fread(file.path(output_dir, "lpt_determinism_jobs1.tsv"))
-lpt_jobs4_df <- fread(file.path(output_dir, "lpt_determinism_jobs4.tsv"))
-lpt_jobs1_df[, elapsed_ms := NULL]
-lpt_jobs4_df[, elapsed_ms := NULL]
-stopifnot(identical(lpt_jobs1_df, lpt_jobs4_df), nrow(lpt_jobs1_df) == 10L)
+lpt_jobs1_table <- fread(file.path(output_dir, "lpt_determinism_jobs1.tsv"))
+lpt_jobs4_table <- fread(file.path(output_dir, "lpt_determinism_jobs4.tsv"))
+lpt_jobs1_table[, elapsed_ms := NULL]
+lpt_jobs4_table[, elapsed_ms := NULL]
+stopifnot(identical(lpt_jobs1_table, lpt_jobs4_table), nrow(lpt_jobs1_table) == 10L)
 
 # 11. Real shared-mobile-element artifact (GCA_003243975.1 vs GCA_003244105.1) when genomes present
 real_ani_path <- file.path(output_dir, "real_mobile_artifact_ani.tsv")
@@ -476,8 +476,8 @@ cat(sprintf(
 # 12. Modular --engine nucmer invariants & isolated param_hash caching
 nucmer_self <- fread(file.path(output_dir, "pair_nucmer_self.tsv"))
 nucmer_reordered <- fread(file.path(output_dir, "pair_nucmer_reordered.tsv"))
-nucmer_ab <- fread(file.path(output_dir, "pair_nucmer_repeats_ab.tsv"))
-nucmer_ba <- fread(file.path(output_dir, "pair_nucmer_repeats_ba.tsv"))
+nucmer_forward_table <- fread(file.path(output_dir, "pair_nucmer_repeats_ab.tsv"))
+nucmer_reverse_table <- fread(file.path(output_dir, "pair_nucmer_repeats_ba.tsv"))
 nucmer_manifest <- fromJSON(file.path(output_dir, "manifest_nucmer_self.json"))
 stopifnot(
   nucmer_self$engine == "nucmer:maxmatch",
@@ -494,24 +494,24 @@ stopifnot(
   nucmer_reordered$d6 == 0.0
 )
 stopifnot(
-  !isTRUE(nucmer_ab$cache_hit),
-  isTRUE(nucmer_ba$cache_hit),
-  nucmer_ab$d0 == nucmer_ba$d0,
-  nucmer_ab$d4 == nucmer_ba$d4,
-  nucmer_ab$d6 == nucmer_ba$d6,
-  nucmer_ab$cov_query <= 1.0,
-  nucmer_ab$cov_ref <= (24000.0 / 26500.0) + 0.005,
-  nucmer_ab$d4 >= 0.040 && nucmer_ab$d4 <= 0.060,
-  nucmer_ab$param_hash != reference_repeats$param_hash
+  !isTRUE(nucmer_forward_table$cache_hit),
+  isTRUE(nucmer_reverse_table$cache_hit),
+  nucmer_forward_table$d0 == nucmer_reverse_table$d0,
+  nucmer_forward_table$d4 == nucmer_reverse_table$d4,
+  nucmer_forward_table$d6 == nucmer_reverse_table$d6,
+  nucmer_forward_table$cov_query <= 1.0,
+  nucmer_forward_table$cov_ref <= (24000.0 / 26500.0) + 0.005,
+  nucmer_forward_table$d4 >= 0.040 && nucmer_forward_table$d4 <= 0.060,
+  nucmer_forward_table$param_hash != reference_repeats$param_hash
 )
 
 # 13. Pure-Rust --bootstrap 100 determinism, symmetry, bounds, & cache auto-upgrade
 boot_self <- fread(file.path(output_dir, "pair_boot_self.tsv"))
-boot_upgrade <- fread(file.path(output_dir, "pair_boot_repeats_upgrade.tsv"))
+bootstrap_upgrade_table <- fread(file.path(output_dir, "pair_boot_repeats_upgrade.tsv"))
 boot_hit <- fread(file.path(output_dir, "pair_boot_repeats_hit.tsv"))
-boot_ba <- fread(file.path(output_dir, "pair_boot_repeats_ba.tsv"))
-boot_diverged_ab <- fread(file.path(output_dir, "pair_boot_diverged_ab.tsv"))
-boot_diverged_ba <- fread(file.path(output_dir, "pair_boot_diverged_ba.tsv"))
+bootstrap_reverse_table <- fread(file.path(output_dir, "pair_boot_repeats_ba.tsv"))
+bootstrap_diverged_forward_table <- fread(file.path(output_dir, "pair_boot_diverged_ab.tsv"))
+bootstrap_diverged_reverse_table <- fread(file.path(output_dir, "pair_boot_diverged_ba.tsv"))
 stopifnot(
   boot_self$d4_boot_low == 0.0,
   boot_self$d4_boot_high == 0.0,
@@ -519,44 +519,44 @@ stopifnot(
   boot_self$d0_boot_low >= 0.0 && boot_self$d0_boot_low <= boot_self$d0 && boot_self$d0 <= boot_self$d0_boot_high
 )
 stopifnot(
-  !isTRUE(boot_upgrade$cache_hit),
+  !isTRUE(bootstrap_upgrade_table$cache_hit),
   isTRUE(boot_hit$cache_hit),
-  boot_upgrade$d4 == boot_hit$d4,
-  boot_upgrade$d4_boot_low == boot_hit$d4_boot_low,
-  boot_upgrade$d4_boot_high == boot_hit$d4_boot_high,
-  boot_upgrade$d4_boot_sd == boot_hit$d4_boot_sd,
-  boot_upgrade$d0_boot_low == boot_ba$d0_boot_low,
-  boot_upgrade$d0_boot_high == boot_ba$d0_boot_high,
-  boot_upgrade$d4_boot_low == boot_ba$d4_boot_low,
-  boot_upgrade$d4_boot_high == boot_ba$d4_boot_high,
-  boot_upgrade$d4_boot_sd == boot_ba$d4_boot_sd,
-  boot_upgrade$d6_boot_low == boot_ba$d6_boot_low,
-  boot_upgrade$d6_boot_high == boot_ba$d6_boot_high,
-  boot_upgrade$d0_boot_high > boot_upgrade$d0_boot_low,
-  boot_upgrade$d4_boot_low <= boot_upgrade$d4 && boot_upgrade$d4 <= boot_upgrade$d4_boot_high,
-  boot_upgrade$d0_boot_low <= boot_upgrade$d0 && boot_upgrade$d0 <= boot_upgrade$d0_boot_high,
-  boot_upgrade$d6_boot_low <= boot_upgrade$d6 && boot_upgrade$d6 <= boot_upgrade$d6_boot_high
+  bootstrap_upgrade_table$d4 == boot_hit$d4,
+  bootstrap_upgrade_table$d4_boot_low == boot_hit$d4_boot_low,
+  bootstrap_upgrade_table$d4_boot_high == boot_hit$d4_boot_high,
+  bootstrap_upgrade_table$d4_boot_sd == boot_hit$d4_boot_sd,
+  bootstrap_upgrade_table$d0_boot_low == bootstrap_reverse_table$d0_boot_low,
+  bootstrap_upgrade_table$d0_boot_high == bootstrap_reverse_table$d0_boot_high,
+  bootstrap_upgrade_table$d4_boot_low == bootstrap_reverse_table$d4_boot_low,
+  bootstrap_upgrade_table$d4_boot_high == bootstrap_reverse_table$d4_boot_high,
+  bootstrap_upgrade_table$d4_boot_sd == bootstrap_reverse_table$d4_boot_sd,
+  bootstrap_upgrade_table$d6_boot_low == bootstrap_reverse_table$d6_boot_low,
+  bootstrap_upgrade_table$d6_boot_high == bootstrap_reverse_table$d6_boot_high,
+  bootstrap_upgrade_table$d0_boot_high > bootstrap_upgrade_table$d0_boot_low,
+  bootstrap_upgrade_table$d4_boot_low <= bootstrap_upgrade_table$d4 && bootstrap_upgrade_table$d4 <= bootstrap_upgrade_table$d4_boot_high,
+  bootstrap_upgrade_table$d0_boot_low <= bootstrap_upgrade_table$d0 && bootstrap_upgrade_table$d0 <= bootstrap_upgrade_table$d0_boot_high,
+  bootstrap_upgrade_table$d6_boot_low <= bootstrap_upgrade_table$d6 && bootstrap_upgrade_table$d6 <= bootstrap_upgrade_table$d6_boot_high
 )
 stopifnot(
-  boot_diverged_ab$d4_boot_sd > 0.0,
-  boot_diverged_ab$d4_boot_low <= boot_diverged_ab$d4 && boot_diverged_ab$d4 <= boot_diverged_ab$d4_boot_high,
-  boot_diverged_ab$d0_boot_low <= boot_diverged_ab$d0 && boot_diverged_ab$d0 <= boot_diverged_ab$d0_boot_high,
-  boot_diverged_ab$d6_boot_low <= boot_diverged_ab$d6 && boot_diverged_ab$d6 <= boot_diverged_ab$d6_boot_high,
-  boot_diverged_ab$d0_boot_low == boot_diverged_ba$d0_boot_low,
-  boot_diverged_ab$d0_boot_high == boot_diverged_ba$d0_boot_high,
-  boot_diverged_ab$d4_boot_low == boot_diverged_ba$d4_boot_low,
-  boot_diverged_ab$d4_boot_high == boot_diverged_ba$d4_boot_high,
-  boot_diverged_ab$d4_boot_sd == boot_diverged_ba$d4_boot_sd,
-  boot_diverged_ab$d6_boot_low == boot_diverged_ba$d6_boot_low,
-  boot_diverged_ab$d6_boot_high == boot_diverged_ba$d6_boot_high
+  bootstrap_diverged_forward_table$d4_boot_sd > 0.0,
+  bootstrap_diverged_forward_table$d4_boot_low <= bootstrap_diverged_forward_table$d4 && bootstrap_diverged_forward_table$d4 <= bootstrap_diverged_forward_table$d4_boot_high,
+  bootstrap_diverged_forward_table$d0_boot_low <= bootstrap_diverged_forward_table$d0 && bootstrap_diverged_forward_table$d0 <= bootstrap_diverged_forward_table$d0_boot_high,
+  bootstrap_diverged_forward_table$d6_boot_low <= bootstrap_diverged_forward_table$d6 && bootstrap_diverged_forward_table$d6 <= bootstrap_diverged_forward_table$d6_boot_high,
+  bootstrap_diverged_forward_table$d0_boot_low == bootstrap_diverged_reverse_table$d0_boot_low,
+  bootstrap_diverged_forward_table$d0_boot_high == bootstrap_diverged_reverse_table$d0_boot_high,
+  bootstrap_diverged_forward_table$d4_boot_low == bootstrap_diverged_reverse_table$d4_boot_low,
+  bootstrap_diverged_forward_table$d4_boot_high == bootstrap_diverged_reverse_table$d4_boot_high,
+  bootstrap_diverged_forward_table$d4_boot_sd == bootstrap_diverged_reverse_table$d4_boot_sd,
+  bootstrap_diverged_forward_table$d6_boot_low == bootstrap_diverged_reverse_table$d6_boot_low,
+  bootstrap_diverged_forward_table$d6_boot_high == bootstrap_diverged_reverse_table$d6_boot_high
 )
 cat(sprintf(
   "  [nucmer & boot]     nucmer_d4=%.6f (param_hash_iso=TRUE) | div_d4_boot=[%.6f, %.6f] sd=%.6f\n",
-  nucmer_ab$d4, boot_diverged_ab$d4_boot_low, boot_diverged_ab$d4_boot_high, boot_diverged_ab$d4_boot_sd
+  nucmer_forward_table$d4, bootstrap_diverged_forward_table$d4_boot_low, bootstrap_diverged_forward_table$d4_boot_high, bootstrap_diverged_forward_table$d4_boot_sd
 ))
 RSCRIPT
 
-echo "[7/8] Exercising R downstream pipeline (SQLite/Parquet, GLM stub + mock benchmark + Stage C skani, FastME tree)..."
+echo "[7/12] Exercising R downstream pipeline (SQLite/Parquet, GLM stub + mock benchmark + Stage C skani, FastME tree)..."
 Rscript "${REPO_ROOT}/02_scripts/R/cache_store.R" \
   --tsv "${OUTPUT_DIR}/all_vs_all_with_ani.tsv" \
   --manifest "${OUTPUT_DIR}/manifest_with_ani.json" \
@@ -651,7 +651,7 @@ Rscript "${REPO_ROOT}/02_scripts/R/cache_store.R" \
   --sqlite "${OUTPUT_DIR}/pair_cache.sqlite" \
   --parquet-out "${OUTPUT_DIR}/all_vs_all_post_prefilter.parquet"
 
-echo "[8/9] Verifying SQLite cache guardrails, bootstrap columns, low-cov masking, & Stage C 2D grid..."
+echo "[8/12] Verifying SQLite cache guardrails, bootstrap columns, low-cov masking, & Stage C 2D grid..."
 Rscript - "${OUTPUT_DIR}" <<'RSCRIPT'
 library(DBI)
 library(RSQLite)
@@ -698,7 +698,7 @@ cat(sprintf(
 ))
 RSCRIPT
 
-echo "[9/9] Exercising GGDC 3.0 bundler, CSV ingester, Pareto scorer, & --supplement-genome-dir..."
+echo "[9/12] Exercising GGDC 3.0 bundler, CSV ingester, Pareto scorer, & --supplement-genome-dir..."
 GGDC_BUNDLES_DIR="${OUTPUT_DIR}/ggdc_bundles_test"
 Rscript "${REPO_ROOT}/02_scripts/R/prepare_ggdc_submissions.R" \
   --manifest-in "${OUTPUT_DIR}/batch_manifest.tsv" \
@@ -786,25 +786,25 @@ fwrite(csv_rows[1:4, .(
 grouped_header_line <- ",,Formula 1,,,,Formula 2,,,,Formula 3,,,,G+C difference"
 sub_header_line <- "Query genome,Reference genome,DDH,Model C.I.,Distance,Prob. DDH >= 70%,DDH,Model C.I.,Distance,Prob. DDH >= 70%,DDH,Model C.I.,Distance,Prob. DDH >= 70%,"
 grouped_rows <- csv_rows[5:6]
-formatted_lines <- vapply(seq_len(nrow(grouped_rows)), function(row_idx) {
-  row_vals <- grouped_rows[row_idx]
+formatted_lines <- vapply(seq_len(nrow(grouped_rows)), function(row_index) {
+  row_values <- grouped_rows[row_index]
   sprintf(
     "%s,%s,%.1f,%s%%,%.6f,%.2f,%.1f,%s%%,%.6f,%.2f,%.1f,%s%%,%.6f,%.2f,%.4f",
-    row_vals$`Query genome`,
-    row_vals$`Reference genome`,
-    row_vals$`dDDH (d0, in %)`,
-    sub("\\]$", "", row_vals$`C.I. (d0, in %)`),
-    row_vals$`Distance (d0)`,
-    row_vals$`Prob. DDH >= 70% (d0)`,
-    row_vals$`dDDH (d4, in %)`,
-    sub("\\]$", "", row_vals$`C.I. (d4, in %)`),
-    row_vals$`Distance (d4)`,
-    row_vals$`Prob. DDH >= 70% (d4)`,
-    row_vals$`dDDH (d6, in %)`,
-    sub("\\]$", "", row_vals$`C.I. (d6, in %)`),
-    row_vals$`Distance (d6)`,
-    row_vals$`Prob. DDH >= 70% (d6)`,
-    row_vals$`G+C content difference (in %)`
+    row_values$`Query genome`,
+    row_values$`Reference genome`,
+    row_values$`dDDH (d0, in %)`,
+    sub("\\]$", "", row_values$`C.I. (d0, in %)`),
+    row_values$`Distance (d0)`,
+    row_values$`Prob. DDH >= 70% (d0)`,
+    row_values$`dDDH (d4, in %)`,
+    sub("\\]$", "", row_values$`C.I. (d4, in %)`),
+    row_values$`Distance (d4)`,
+    row_values$`Prob. DDH >= 70% (d4)`,
+    row_values$`dDDH (d6, in %)`,
+    sub("\\]$", "", row_values$`C.I. (d6, in %)`),
+    row_values$`Distance (d6)`,
+    row_values$`Prob. DDH >= 70% (d6)`,
+    row_values$`G+C content difference (in %)`
   )
 }, character(1))
 writeBin(
@@ -945,7 +945,7 @@ stopifnot(
 cat("      select_dense_star_hubs.R verified: 3 strata covered, excluded pair skipped\n")
 RSCRIPT
 
-echo "[10/10] Exercising unified dddh CLI wrapper (version + legacy-w11 all-vs-all + default --preset ggdc3 --calibrate + zero-R PATH)..."
+echo "[10/12] Exercising unified dddh CLI wrapper (version + legacy-w11 all-vs-all + default --preset ggdc3 --calibrate + zero-R PATH)..."
 MODEL_R_JSON="${REPO_ROOT}/02_scripts/R/models/ggdc3_calibrated_n56.json"
 MODEL_RUST_JSON="${REPO_ROOT}/02_scripts/core_rust/assets/ggdc3_calibrated_n56.json"
 if [[ "$(sha256sum "${MODEL_R_JSON}" | awk '{print $1}')" != "$(sha256sum "${MODEL_RUST_JSON}" | awk '{print $1}')" ]]; then
@@ -1185,7 +1185,7 @@ if [[ ! -s "${OUTPUT_DIR}/mock_scaling.pdf" || ! -s "${OUTPUT_DIR}/mock_scaling.
   exit 1
 fi
 
-echo "[10b/10] Testing evaluate_external_holdout.R out-of-sample scorer & leakage guard..."
+echo "[11/12] Testing evaluate_external_holdout.R out-of-sample scorer & leakage guard..."
 MOCK_HOLDOUT_DIR="${OUTPUT_DIR}/mock_holdout_eval"
 MOCK_HOLDOUT_CSVS="${MOCK_HOLDOUT_DIR}/ggdc_csvs"
 MOCK_HOLDOUT_RESULTS="${MOCK_HOLDOUT_DIR}/eval_out"
@@ -1200,13 +1200,13 @@ Rscript - "${MOCK_HOLDOUT_MANIFEST}" "${MOCK_TRAIN_DISJOINT}" "${MOCK_TRAIN_OVER
 suppressPackageStartupMessages(library(data.table))
 cli_args <- commandArgs(trailingOnly = TRUE)
 
-holdout_manifest_dt <- data.table(
+holdout_manifest_table <- data.table(
   fasta_a = c("01_data/mock/hub_ext.fna", "01_data/mock/hub_ext.fna", "01_data/mock/hub_ext.fna"),
   fasta_b = c("01_data/mock/ref_low.fna", "01_data/mock/ref_mid.fna", "01_data/mock/ref_high.fna"),
   hub_id = c("mock_hub_01", "mock_hub_01", "mock_hub_01"),
   stratum = c("S3_intragenus_distinct", "S2_species_boundary", "S1_upper_consortia")
 )
-fwrite(holdout_manifest_dt, cli_args[1], sep = "\t")
+fwrite(holdout_manifest_table, cli_args[1], sep = "\t")
 
 fwrite(data.table(
   fasta_a = "01_data/mock/train_only_a.fna",
@@ -1220,7 +1220,7 @@ fwrite(data.table(
   stratum = "S2_species_boundary"
 ), cli_args[3], sep = "\t")
 
-local_pred_dt <- data.table(
+local_predictions_table <- data.table(
   query_label = c("hub_ext", "hub_ext", "hub_ext"),
   ref_label = c("ref_low", "ref_mid", "ref_high"),
   d0 = c(0.4100, 0.1650, 0.0550),
@@ -1240,7 +1240,7 @@ local_pred_dt <- data.table(
   prob_dddh_ge_70_f3 = c(0.4, 79.5, 99.7),
   calibration_status = c("GGDC3_VALIDATED_N56", "GGDC3_VALIDATED_N56", "GGDC3_VALIDATED_N56")
 )
-fwrite(local_pred_dt, cli_args[4], sep = "\t")
+fwrite(local_predictions_table, cli_args[4], sep = "\t")
 
 grouped_header <- ",,Formula 1,,,,Formula 2,,,,Formula 3,,,,G+C difference"
 sub_header <- "Query genome,Reference genome,DDH,Model C.I.,Distance,Prob. DDH >= 70%,DDH,Model C.I.,Distance,Prob. DDH >= 70%,DDH,Model C.I.,Distance,Prob. DDH >= 70%,"
@@ -1262,16 +1262,16 @@ Rscript "${REPO_ROOT}/02_scripts/R/evaluate_external_holdout.R" \
 Rscript - "${MOCK_HOLDOUT_RESULTS}/holdout_evaluation_summary.json" "${MOCK_HOLDOUT_RESULTS}/holdout_evaluation_report.md" <<'RSCRIPT'
 suppressPackageStartupMessages(library(jsonlite))
 cli_args <- commandArgs(trailingOnly = TRUE)
-summary_obj <- fromJSON(cli_args[1])
+summary_object <- fromJSON(cli_args[1])
 stopifnot(
   file.exists(cli_args[2]),
-  summary_obj$training_overlap_pairs == 0L,
-  summary_obj$isolate_overlap_pairs == 0L,
-  isFALSE(summary_obj$refit_performed),
-  summary_obj$matched_pairs == 3L,
-  summary_obj$species_boundary_60_to_80_pairs == 1L,
-  summary_obj$overall$cutoff_70$concordance == 1.0,
-  summary_obj$overall$model_ci$f2$empirical_coverage_pct == 100.0
+  summary_object$training_overlap_pairs == 0L,
+  summary_object$isolate_overlap_pairs == 0L,
+  isFALSE(summary_object$refit_performed),
+  summary_object$matched_pairs == 3L,
+  summary_object$species_boundary_60_to_80_pairs == 1L,
+  summary_object$overall$cutoff_70$concordance == 1.0,
+  summary_object$overall$model_ci$f2$empirical_coverage_pct == 100.0
 )
 RSCRIPT
 
@@ -1286,27 +1286,27 @@ if Rscript "${REPO_ROOT}/02_scripts/R/evaluate_external_holdout.R" \
 fi
 echo "      evaluate_external_holdout.R verified: 0 training overlap, zero refit, leakage guard active"
 
-echo "[10c/10] Testing plot_ggdc_validation.R (with & without holdout overlay) and RAM overlay in plot_scaling_benchmark.R..."
+echo "[12/12] Testing plot_ggdc_validation.R (with & without holdout overlay) and RAM overlay in plot_scaling_benchmark.R..."
 MOCK_LEADERBOARD_TSV="${MOCK_HOLDOUT_DIR}/mock_leaderboard.tsv"
 MOCK_RAM_COMP_TSV="${MOCK_HOLDOUT_DIR}/mock_ram_comp.tsv"
 Rscript - "${MOCK_LEADERBOARD_TSV}" "${MOCK_RAM_COMP_TSV}" <<'RSCRIPT'
 suppressPackageStartupMessages(library(data.table))
 cli_args <- commandArgs(trailingOnly = TRUE)
-leaderboard_dt <- data.table(
+leaderboard_table <- data.table(
   profile_name = c("w38_btop_query_only_aln_len_dust_no", "w46_btop_exact_aln_len_dust_no", "engine_nucmer"),
   wall_clock_ms = c(57349, 45629, 211985),
   d4_mae = c(0.000355, 0.002166, 0.012376),
   is_pareto_optimal_d4 = c(TRUE, TRUE, FALSE)
 )
-fwrite(leaderboard_dt, cli_args[1], sep = "\t")
-ram_comp_dt <- data.table(
+fwrite(leaderboard_table, cli_args[1], sep = "\t")
+ram_comparison_table <- data.table(
   track = c("microbacterium_prefiltered", "microbacterium_prefiltered", "streptomyces_prefiltered", "streptomyces_prefiltered"),
   n_genomes = c(64L, 128L, 64L, 128L),
-  peak_rss_before_mb = c(485.51, 930.88, 1138.41, 2208.47),
-  peak_rss_after_mb = c(161.93, 280.51, 811.70, 849.71),
-  rss_reduction_pct = c(66.65, 69.87, 28.70, 61.53)
+  peak_rss_before_mb = c(790.0, 1430.0, 790.0, 1430.0),
+  peak_rss_after_mb = c(260.0, 430.0, 560.0, 580.0),
+  rss_reduction_pct = c(67.09, 69.93, 29.11, 59.44)
 )
-fwrite(ram_comp_dt, cli_args[2], sep = "\t")
+fwrite(ram_comparison_table, cli_args[2], sep = "\t")
 RSCRIPT
 
 Rscript "${REPO_ROOT}/02_scripts/R/plot_ggdc_validation.R" \

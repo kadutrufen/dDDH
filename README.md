@@ -136,18 +136,33 @@ nextflow run 02_scripts/workflows/dddh_pipeline.nf \
 bash 05_admin/test_metacentrum_pbs.sh --profile pbs_metacentrum
 ```
 
-### Independent External Out-of-Sample Holdout Panel & Zero-Refit Scorer
+### Independent External Out-of-Sample Holdout Validation (`n = 35`, Zero Refitting — ALL PASS)
 
-To evaluate the frozen `GGDC3_VALIDATED_N56` model strictly out-of-sample across unseen pairs, `60%–80%` species-boundary density, and GC extremes (`0` overlap with `milestone2_n56_manifest.tsv` by stem or normalized isolate key):
-- **Pre-registered manifest & frozen predictions:** [`01_data/ggdc_benchmark/holdout_external_manifest.tsv`](01_data/ggdc_benchmark/holdout_external_manifest.tsv) (**35** unseen pairs across **40** unique genomes in **5** minimal GGDC 3.0 star-hub folders under `04_results/ggdc_holdout_bundles/`) and [`01_data/ggdc_benchmark/holdout_external_local_predictions.tsv`](01_data/ggdc_benchmark/holdout_external_local_predictions.tsv).
-- **Coverage:** **4 distinct genera** (*Streptomyces* [17], *Pseudarthrobacter* [9], *Microbacterium* [5], *Clostridium* [4]), GC `30.88%–71.47%`, ANI `81.76%–99.99%`, `0` QC warning flags (`qc_flags == "NONE"` across all 35 pairs), **11** pairs inside `[60%, 80%]` predicted F2 dDDH (including `P5369 <-> P12468` at `71.46%` and `P13533 <-> GCF_050156205.1` at `67.38%`), plus **2** subspecies controls `> 80%` (`87.44%`, `99.88%`).
-- **Out-of-sample scoring after GGDC 3.0 upload:** Drop returned holdout CSVs into `04_results/ggdc_holdout_results/` and run:
+Evaluated the frozen `GGDC3_VALIDATED_N56` native Rust model strictly out-of-sample (`refit_performed = FALSE`, `0` overlap with `milestone2_n56_manifest.tsv` by stem or normalized isolate key, `0` QC warning flags) across **35** unseen pairs spanning **40** unique genomes, **5** star hubs, **4 genera** (*Streptomyces* [17], *Pseudarthrobacter* [9], *Microbacterium* [5], *Clostridium* [4]), GC **`30.88%–71.47%`**, and official GGDC 3.0 Formula 2 dDDH **`22.6%–99.9%`** (including **11** pairs inside `[60%, 80%]` dDDH, filling `[65%, 70%)` at `67.3%` and `[70%, 75%]` across `71.2%–72.6%`):
+- **Tracked pre-registered artifacts:** [`holdout_external_manifest.tsv`](01_data/ggdc_benchmark/holdout_external_manifest.tsv), [`holdout_external_local_predictions.tsv`](01_data/ggdc_benchmark/holdout_external_local_predictions.tsv), and official ingested GGDC 3.0 ground truth [`holdout_external_ggdc_filled.tsv`](01_data/ggdc_benchmark/holdout_external_ggdc_filled.tsv).
+
+| Metric | Overall `r` (`n = 35`) | Overall MAE | Overall RMSE | Overall Max Err | Overall 95% LoA | Boundary `[60%, 80%]` MAE (`n = 11`) | Boundary Max Err |
+| :--- | ---: | ---: | ---: | ---: | :--- | ---: | ---: |
+| `d0` (Formula 1 dist.) | `0.999952` | `0.004469` | `0.005145` | `0.012330` | `[-0.009538, +0.000600]` | `0.002677` | `0.003187` |
+| **`d4` (Formula 2 dist.)** | **`0.999989`** | **`0.000485`** | **`0.000649`** | **`0.001482`** | **`[-0.000402, +0.001354]`** | **`0.000197`** | **`0.000378`** |
+| `d6` (Formula 3 dist.) | `0.999974` | `0.003695` | `0.004172` | `0.009589` | `[-0.007546, +0.000156]` | `0.002453` | `0.002955` |
+| `dddh_f1_pct` (F1) | `0.999981` | `0.0972 pp` | `0.1274 pp` | `0.2771 pp` | `[-0.2834, +0.1769] pp` | `0.0661 pp` | `0.2166 pp` |
+| **`dddh_f2_pct` (F2 primary)** | **`0.999995`** | **`0.0628 pp`** | **`0.0746 pp`** | **`0.2002 pp`** | **`[-0.1360, +0.1577] pp`** | **`0.0535 pp`** | **`0.1093 pp`** |
+| `dddh_f3_pct` (F3) | `0.999988` | `0.0814 pp` | `0.1001 pp` | `0.2094 pp` | `[-0.2153, +0.1746] pp` | `0.0570 pp` | `0.1354 pp` |
+| `Prob(DDH >= 70%)` (F2) | `0.999998` | `0.0532 pp` | `0.0904 pp` | `0.3324 pp` | `[-0.1227, +0.2011] pp` | `0.0776 pp` | `0.1623 pp` |
+
+- **Uncertainty & taxonomic concordance (F2):** Model C.I. MAE **`0.1331 pp`** (`ci_low`) / **`0.2106 pp`** (`ci_high`), mean width `5.107 pp` vs. GGDC `5.086 pp` (**`100.0%` [35/35]** empirical GGDC point coverage; **`11/11`** inside `[60%, 80%]`); **70% species concordance `100.00%`** (`35/35`, $\kappa = 1.0000$, TP=12 TN=23 FP=0 FN=0; `29/29` non-grey `[<67%, >73%]`); **79% subspecies concordance `100.00%`** (`35/35`, $\kappa = 1.0000$, TP=2 TN=33 FP=0 FN=0).
+- **Reproduce evaluation & Figure 1 (`n = 56 + 35 = 91`):**
 ```bash
 Rscript 02_scripts/R/evaluate_external_holdout.R \
+  --require-complete \
   --ggdc-csv-dir 04_results/ggdc_holdout_results \
   --manifest-in 01_data/ggdc_benchmark/holdout_external_manifest.tsv \
   --local-tsv 01_data/ggdc_benchmark/holdout_external_local_predictions.tsv \
   --out-dir 04_results/ggdc_holdout_evaluation
+
+Rscript 02_scripts/R/plot_ggdc_validation.R \
+  --holdout-pairs-tsv 04_results/ggdc_holdout_evaluation/holdout_pair_comparison.tsv
 ```
 
 ### GGDC 3.0 Benchmark & Calibration Bridge (Milestone 2 `n = 56`)
@@ -260,7 +275,7 @@ Evaluated across nested `2 -> 4 -> 8 -> 16 -> 32 -> 64 -> 128` ladders (`1` to `
 | :--- | :--- |
 | [`02_scripts/cli/dddh`](02_scripts/cli/dddh) | Unified `$PREFIX`-aware CLI wrapper orchestrating Rust core + native `--calibrate` + optional R helpers |
 | [`02_scripts/core_rust/`](02_scripts/core_rust/Cargo.toml) | Pure-`std` Rust core (`blast_aligner`, `mummer_aligner`, `hsp_trimming`, `skani_prefilter`, `calibration`, `pair_cache`, `output_manifest`) + embedded `GGDC3_VALIDATED_N56` asset |
-| [`02_scripts/R/`](02_scripts/R/) | Optional R scripts for SQLite/Parquet sync, GGDC submission bundling/ingestion/Pareto scoring, external holdout curation/out-of-sample scoring (`select_external_holdout.R`, `evaluate_external_holdout.R`), custom `.rds` GLM fit/predict, FastME trees, and scaling figure plotting (`plot_scaling_benchmark.R`) |
+| [`02_scripts/R/`](02_scripts/R/) | Optional R scripts for SQLite/Parquet sync, GGDC submission bundling/ingestion/Pareto scoring, external holdout curation/out-of-sample scoring (`select_external_holdout.R`, `evaluate_external_holdout.R`), custom `.rds` GLM fit/predict, FastME trees, and publication figure plotting (`plot_ggdc_validation.R`, `plot_scaling_benchmark.R`) |
 | [`02_scripts/R/models/ggdc3_calibrated_n56.rds`](02_scripts/R/models/ggdc3_calibrated_n56.rds) | Validated `n = 56` GGDC 3.0 log-distance GLM + Model C.I. variance envelope bundle (+ [`ggdc3_calibrated_n56.json`](02_scripts/R/models/ggdc3_calibrated_n56.json) embedded into Rust core) |
 | [`05_admin/bioconda/`](05_admin/bioconda/meta.yaml) | Ultra-lean Bioconda recipe (`blast >=2.12` + `skani >=0.3` runtime only; zero R runtime dependency) |
 | [`05_admin/test_metacentrum_pbs.sh`](05_admin/test_metacentrum_pbs.sh) | End-to-end MetaCentrum PBS Pro (`-profile pbs_metacentrum`) & local smoke verifier for Nextflow DSL2 + `$SCRATCHDIR` caching |
