@@ -1,0 +1,204 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust_unit_and_hygiene:
+    name: Rust Unit Tests & Repo Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            02_scripts/core_rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('02_scripts/core_rust/Cargo.toml', '02_scripts/core_rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Run zero-warning Rust unit tests
+        working-directory: 02_scripts/core_rust
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test --release --locked
+
+      - name: Build zero-warning release binary
+        working-directory: 02_scripts/core_rust
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo build --release --locked
+
+      - name: Verify embedded GGDC 3.0 calibration JSON parity
+        run: |
+          set -euo pipefail
+          model_r_sha="$(sha256sum 02_scripts/R/models/ggdc3_calibrated_n56.json | awk '{print $1}')"
+          model_rust_sha="$(sha256sum 02_scripts/core_rust/assets/ggdc3_calibrated_n56.json | awk '{print $1}')"
+          echo "R model JSON sha256:    ${model_r_sha}"
+          echo "Rust asset JSON sha256: ${model_rust_sha}"
+          if [[ "${model_r_sha}" != "${model_rust_sha}" ]]; then
+            echo "ERROR: Embedded Rust calibration JSON diverged from 02_scripts/R/models/ggdc3_calibrated_n56.json" >&2
+            exit 1
+          fi
+
+      - name: Audit tracked files for home paths, size limit (<= 5 MB), and secret tokens
+        run: |
+          set -euo pipefail
+          forbidden_home="/ho""me/"
+          if home_matches="$(git grep -n "${forbidden_home}")"; then
+            echo "ERROR: Found hardcoded home path in tracked files:" >&2
+            echo "${home_matches}" >&2
+            exit 1
+          fi
+
+          oversized_count=0
+          max_bytes=5242880
+          while IFS= read -r -d '' tracked_file; do
+            if [[ -f "${tracked_file}" ]]; then
+              file_bytes="$(wc -c < "${tracked_file}")"
+              if [[ "${file_bytes}" -gt "${max_bytes}" ]]; then
+                echo "ERROR: Tracked file exceeds 5 MB: ${tracked_file} (${file_bytes} bytes)" >&2
+                oversized_count="$((oversized_count + 1))"
+              fi
+            fi
+          done < <(git ls-files -z)
+          if [[ "${oversized_count}" -gt 0 ]]; then
+            exit 1
+          fi
+
+          secret_regex="ghp""_[A-Za-z0-9]{20,}|github_""pat_[A-Za-z0-9_]{20,}|-----BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE ""KEY-----"
+          if secret_matches="$(git grep -nE "${secret_regex}")"; then
+            echo "ERROR: Potential secret/credential pattern found in tracked files:" >&2
+            echo "${secret_matches}" >&2
+            exit 1
+          fi
+
+          python3 05_admin/bioconda/check_recipe_schema.py 05_admin/bioconda/meta.yaml
+          echo "PASS: Repo hygiene and Bioconda recipe schema checks passed"
+
+  bioconda_zero_r_smoke:
+    name: Bioconda Zero-R Build & Smoke Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Miniforge (strict conda-forge + bioconda, zero R)
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          use-mamba: true
+          activate-environment: dddh-zero-r
+          channels: conda-forge,bioconda
+          channel-priority: strict
+
+      - name: Install blast, skani, and rust only
+        run: |
+          set -euo pipefail
+          mamba install -y --strict-channel-priority -c conda-forge -c bioconda \
+            "blast>=2.12" \
+            "skani>=0.3" \
+            rust
+
+      - name: Confirm Rscript is absent
+        run: |
+          set -euo pipefail
+          if command -v Rscript >/dev/null 2>&1; then
+            echo "ERROR: Expected zero-R environment, but found Rscript at $(command -v Rscript)" >&2
+            exit 1
+          fi
+          echo "CONFIRMED: Rscript is absent (zero-R runtime)"
+
+      - name: Build and install via Bioconda build.sh
+        run: |
+          set -euo pipefail
+          PREFIX="${CONDA_PREFIX}" bash 05_admin/bioconda/build.sh
+
+      - name: Verify dddh version and zero-R pair smoke test
+        run: |
+          set -euo pipefail
+          dddh version
+          smoke_dir="$(mktemp -d)"
+          trap 'rm -rf "${smoke_dir}"' EXIT
+          awk 'BEGIN {
+            bases[0] = "A"; bases[1] = "C"; bases[2] = "G"; bases[3] = "T";
+            seed_state = 1234567;
+            printf ">synthetic_contig_one\n";
+            for (base_pos = 1; base_pos <= 12000; base_pos = base_pos + 1) {
+              seed_state = (seed_state * 1103515245 + 12345) % 2147483648;
+              base_code = int(seed_state / 65536) % 4;
+              printf "%s", bases[base_code];
+              if (base_pos % 80 == 0) printf "\n";
+            }
+          }' > "${smoke_dir}/genome_alpha.fna"
+          cp "${smoke_dir}/genome_alpha.fna" "${smoke_dir}/genome_beta.fna"
+
+          dddh pair \
+            --fasta-a "${smoke_dir}/genome_alpha.fna" \
+            --fasta-b "${smoke_dir}/genome_beta.fna" \
+            --preset ggdc3 \
+            --calibrate \
+            --ani \
+            --bootstrap 100 \
+            --no-cache \
+            --out "${smoke_dir}/pair_result.tsv"
+
+          cat "${smoke_dir}/pair_result.tsv"
+          awk -F'\t' '
+            NR == 1 {
+              for (col_index = 1; col_index <= NF; col_index = col_index + 1) {
+                col_map[$col_index] = col_index;
+              }
+              required[1] = "dddh_f2_pct";
+              required[2] = "calibration_status";
+              required[3] = "skani_ani";
+              required[4] = "d4_boot_sd";
+              for (req_index = 1; req_index <= 4; req_index = req_index + 1) {
+                if (!(required[req_index] in col_map)) {
+                  print "ERROR: Missing output column " required[req_index] > "/dev/stderr";
+                  exit 1;
+                }
+              }
+            }
+            NR == 2 {
+              f2_val = $col_map["dddh_f2_pct"];
+              cal_status = $col_map["calibration_status"];
+              ani_val = $col_map["skani_ani"];
+              if (f2_val != "100.0000") {
+                print "ERROR: Expected self dddh_f2_pct == 100.0000, got " f2_val > "/dev/stderr";
+                exit 1;
+              }
+              if (cal_status != "GGDC3_VALIDATED_N56") {
+                print "ERROR: Expected GGDC3_VALIDATED_N56, got " cal_status > "/dev/stderr";
+                exit 1;
+              }
+              if (ani_val != "100.0000") {
+                print "ERROR: Expected self skani_ani == 100.0000, got " ani_val > "/dev/stderr";
+                exit 1;
+              }
+              row_checked = 1;
+            }
+            END {
+              if (row_checked != 1) {
+                print "ERROR: Expected data row in pair_result.tsv" > "/dev/stderr";
+                exit 1;
+              }
+            }
+          ' "${smoke_dir}/pair_result.tsv"
+          echo "PASS: Zero-R Bioconda smoke test verified (dddh_f2_pct=100.0000, skani_ani=100.0000, GGDC3_VALIDATED_N56)"

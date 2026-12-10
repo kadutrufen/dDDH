@@ -1286,4 +1286,62 @@ if Rscript "${REPO_ROOT}/02_scripts/R/evaluate_external_holdout.R" \
 fi
 echo "      evaluate_external_holdout.R verified: 0 training overlap, zero refit, leakage guard active"
 
+echo "[10c/10] Testing plot_ggdc_validation.R (with & without holdout overlay) and RAM overlay in plot_scaling_benchmark.R..."
+MOCK_LEADERBOARD_TSV="${MOCK_HOLDOUT_DIR}/mock_leaderboard.tsv"
+MOCK_RAM_COMP_TSV="${MOCK_HOLDOUT_DIR}/mock_ram_comp.tsv"
+Rscript - "${MOCK_LEADERBOARD_TSV}" "${MOCK_RAM_COMP_TSV}" <<'RSCRIPT'
+suppressPackageStartupMessages(library(data.table))
+cli_args <- commandArgs(trailingOnly = TRUE)
+leaderboard_dt <- data.table(
+  profile_name = c("w38_btop_query_only_aln_len_dust_no", "w46_btop_exact_aln_len_dust_no", "engine_nucmer"),
+  wall_clock_ms = c(57349, 45629, 211985),
+  d4_mae = c(0.000355, 0.002166, 0.012376),
+  is_pareto_optimal_d4 = c(TRUE, TRUE, FALSE)
+)
+fwrite(leaderboard_dt, cli_args[1], sep = "\t")
+ram_comp_dt <- data.table(
+  track = c("microbacterium_prefiltered", "microbacterium_prefiltered", "streptomyces_prefiltered", "streptomyces_prefiltered"),
+  n_genomes = c(64L, 128L, 64L, 128L),
+  peak_rss_before_mb = c(485.51, 930.88, 1138.41, 2208.47),
+  peak_rss_after_mb = c(161.93, 280.51, 811.70, 849.71),
+  rss_reduction_pct = c(66.65, 69.87, 28.70, 61.53)
+)
+fwrite(ram_comp_dt, cli_args[2], sep = "\t")
+RSCRIPT
+
+Rscript "${REPO_ROOT}/02_scripts/R/plot_ggdc_validation.R" \
+  --train-local-tsv "${MOCK_HOLDOUT_LOCAL}" \
+  --train-bench-tsv "${MOCK_HOLDOUT_RESULTS}/holdout_ingested_ggdc.tsv" \
+  --leaderboard-tsv "${MOCK_LEADERBOARD_TSV}" \
+  --out-pdf "${MOCK_HOLDOUT_DIR}/mock_validation.pdf" \
+  --out-png "${MOCK_HOLDOUT_DIR}/mock_validation.png"
+
+Rscript "${REPO_ROOT}/02_scripts/R/plot_ggdc_validation.R" \
+  --train-local-tsv "${MOCK_HOLDOUT_LOCAL}" \
+  --train-bench-tsv "${MOCK_HOLDOUT_RESULTS}/holdout_ingested_ggdc.tsv" \
+  --leaderboard-tsv "${MOCK_LEADERBOARD_TSV}" \
+  --holdout-pairs-tsv "${MOCK_HOLDOUT_RESULTS}/holdout_pair_comparison.tsv" \
+  --out-pdf "${MOCK_HOLDOUT_DIR}/mock_validation_holdout.pdf" \
+  --out-png "${MOCK_HOLDOUT_DIR}/mock_validation_holdout.png"
+
+Rscript "${REPO_ROOT}/02_scripts/R/plot_scaling_benchmark.R" \
+  --input-tsv "${OUTPUT_DIR}/mock_scaling.tsv" \
+  --ram-comparison-tsv "${MOCK_RAM_COMP_TSV}" \
+  --out-pdf "${OUTPUT_DIR}/mock_scaling_ram.pdf" \
+  --out-png "${OUTPUT_DIR}/mock_scaling_ram.png"
+
+for figure_artifact in \
+  "${MOCK_HOLDOUT_DIR}/mock_validation.pdf" \
+  "${MOCK_HOLDOUT_DIR}/mock_validation.png" \
+  "${MOCK_HOLDOUT_DIR}/mock_validation_holdout.pdf" \
+  "${MOCK_HOLDOUT_DIR}/mock_validation_holdout.png" \
+  "${OUTPUT_DIR}/mock_scaling_ram.pdf" \
+  "${OUTPUT_DIR}/mock_scaling_ram.png"; do
+  if [[ ! -s "${figure_artifact}" ]]; then
+    echo "FAIL: Missing or empty smoke figure artifact: ${figure_artifact}" >&2
+    exit 1
+  fi
+done
+echo "      plot_ggdc_validation.R (with/without holdout) and plot_scaling_benchmark.R (--ram-comparison-tsv) verified"
+
 echo "=== SMOKE TEST SUITE SUCCEEDED ==="

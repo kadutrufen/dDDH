@@ -1,5 +1,7 @@
 # `dDDH` — Local GBDP Formula 2 ($d_4$)-Based dDDH Estimator
 
+[![CI](https://github.com/kadutrufen/dDDH/actions/workflows/ci.yml/badge.svg)](https://github.com/kadutrufen/dDDH/actions/workflows/ci.yml)
+
 A reproducible, high-throughput, CLI- and Nextflow-ready genomic distance and digital DNA–DNA hybridization (dDDH) estimation toolkit combining a pure-`std` Rust GBDP alignment/trimming core (`dddh-core`), `R` statistical calibration and phylogenetics, and lock-free shared-cache orchestration.
 
 ---

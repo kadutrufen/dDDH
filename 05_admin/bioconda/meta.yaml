@@ -12,7 +12,7 @@ source:
 build:
   number: 0
   run_exports:
-    - {{ pin_subpackage(name, max_pin="x.x") }}
+    - {{ pin_subpackage(name, max_pin='x.x') }}
 
 requirements:
   build:
@@ -29,7 +29,7 @@ test:
     - dddh version
     - |
       set -euo pipefail
-      WORK_DIR="$(mktemp -d)"
+      WORK_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t dddh_test)"
       trap 'rm -rf "${WORK_DIR}"' EXIT
       awk 'BEGIN {
         segment = "ATGCTAGCTAGCATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGTAGC";
@@ -52,11 +52,12 @@ test:
 
 about:
   home: https://github.com/kadutrufen/dDDH
+  dev_url: https://github.com/kadutrufen/dDDH
+  doc_url: https://github.com/kadutrufen/dDDH/blob/v{{ version }}/03_docs/SPEC.md
   license: MIT
   license_family: MIT
   license_file: LICENSE
-  summary: High-throughput local GBDP Formula 2 (d4) digital DNA-DNA hybridization (dDDH) estimator calibrated against GGDC 3.0.
-  dev_url: https://github.com/kadutrufen/dDDH
+  summary: "High-throughput local GBDP Formula 2 (d4) digital DNA-DNA hybridization (dDDH) estimator calibrated against GGDC 3.0."
 
 extra:
   recipe-maintainers:

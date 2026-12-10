@@ -14,6 +14,8 @@ option_list <- list(
               help = "Input genome scaling benchmark TSV [default %default]"),
   make_option("--summary-json", type = "character", default = "04_results/benchmarks/genome_scaling_summary.json",
               help = "Optional scaling summary JSON [default %default]"),
+  make_option("--ram-comparison-tsv", type = "character", default = NULL,
+              help = "Optional before-vs-after RAM optimization TSV overlay for Panel C [default none]"),
   make_option("--out-pdf", type = "character", default = "04_results/benchmarks/genome_scaling_figure.pdf",
               help = "Output vector PDF figure [default %default]"),
   make_option("--out-png", type = "character", default = "04_results/benchmarks/genome_scaling_figure.png",
@@ -332,62 +334,244 @@ panel_b <- ggplot(phase_long, aes(x = n_factor, y = share_pct, fill = phase_labe
   guides(fill = guide_legend(nrow = 2L, byrow = TRUE))
 
 # --- Panel C: Peak Memory (RSS) Scaling ---
-peak_rss_max <- max(scaling_data$peak_rss_mb, na.rm = TRUE)
+has_ram_overlay <- !is.null(cli_options$`ram-comparison-tsv`) && nzchar(cli_options$`ram-comparison-tsv`)
+ram_overlay_dt <- NULL
+if (has_ram_overlay) {
+  if (!file.exists(cli_options$`ram-comparison-tsv`)) {
+    stop("Missing --ram-comparison-tsv: ", cli_options$`ram-comparison-tsv`)
+  }
+  ram_overlay_dt <- fread(cli_options$`ram-comparison-tsv`)
+  required_ram_cols <- c("track", "n_genomes", "peak_rss_before_mb", "peak_rss_after_mb", "rss_reduction_pct")
+  missing_ram_cols <- setdiff(required_ram_cols, names(ram_overlay_dt))
+  if (length(missing_ram_cols) > 0L) {
+    stop("Missing columns in --ram-comparison-tsv: ", paste(missing_ram_cols, collapse = ", "))
+  }
+  ram_overlay_dt[, cohort_color := ifelse(grepl("^microbacterium", track), "#0072B2", "#D55E00")]
+  ram_overlay_dt[, short_cohort := ifelse(grepl("^microbacterium", track), "Microbact.", "Strepto.")]
+  setorder(ram_overlay_dt, track, n_genomes)
+}
+
+peak_rss_max <- max(
+  c(scaling_data$peak_rss_mb, if (has_ram_overlay) ram_overlay_dt$peak_rss_after_mb else numeric(0)),
+  na.rm = TRUE
+)
 peak_row <- scaling_data[which.max(peak_rss_mb)]
 
-panel_c <- ggplot(scaling_data, aes(x = n_genomes, y = peak_rss_mb)) +
-  geom_line(
-    aes(color = track_label, linetype = track_label, group = track_label),
-    linewidth = 0.95
-  ) +
-  geom_point(
-    aes(color = track_label, shape = track_label),
-    size = 2.4
-  ) +
-  annotate(
-    "text",
-    x = peak_row$n_genomes[1L] * 0.94,
-    y = peak_rss_max * 1.04,
-    label = sprintf("Peak: %.0f MB\n(%s, N=%d)", peak_rss_max, ifelse(grepl("^strepto", peak_row$track[1L]), "Strepto.", "Microbact."), peak_row$n_genomes[1L]),
-    hjust = 1.0,
-    vjust = 0,
-    size = 2.65,
-    fontface = "bold",
-    color = "#222222"
-  ) +
-  scale_x_continuous(
-    trans = "log2",
-    breaks = c(2, 4, 8, 16, 32, 64, 128),
-    expand = expansion(mult = c(0.06, 0.08))
-  ) +
-  scale_y_continuous(
-    limits = c(0, peak_rss_max * 1.22),
-    expand = c(0, 0),
-    labels = label_comma()
-  ) +
-  scale_color_manual(values = track_colors, name = NULL) +
-  scale_linetype_manual(values = track_linetypes, name = NULL) +
-  scale_shape_manual(values = track_shapes, name = NULL) +
-  labs(
-    title = "C   Peak Memory Scaling (N = 2..128)",
-    subtitle = "Bounded streaming RSS through 8,128 unordered pairs",
-    x = "Genomes (N)",
-    y = "Peak RSS (MB)"
-  ) +
-  panel_base_theme +
-  theme(
-    legend.position = "bottom",
-    legend.direction = "vertical",
-    legend.text = element_text(size = 7.6),
-    legend.key.width = unit(1.4, "lines"),
-    legend.key.height = unit(0.7, "lines"),
-    legend.margin = margin(t = 2, b = 0)
-  ) +
-  guides(
-    color = guide_legend(ncol = 1L, override.aes = list(linewidth = 0.9, size = 2.2)),
-    linetype = guide_legend(ncol = 1L),
-    shape = guide_legend(ncol = 1L)
+if (has_ram_overlay) {
+  pre_rss_dt <- copy(scaling_data)
+  pre_rss_dt[, series_label := ifelse(
+    grepl("^microbacterium", track),
+    ifelse(grepl("_prefiltered$", track),
+           "Microbact. pre-refactor (prefilt.)",
+           "Microbact. pre-refactor (all-pairs)"),
+    ifelse(grepl("_prefiltered$", track),
+           "Strepto. pre-refactor (prefilt.)",
+           "Strepto. pre-refactor (all-pairs)")
+  )]
+  post_rss_dt <- ram_overlay_dt[, .(
+    track = track,
+    n_genomes = as.numeric(n_genomes),
+    peak_rss_mb = as.numeric(peak_rss_after_mb),
+    series_label = ifelse(
+      grepl("^microbacterium", track),
+      "Microbact. zero-retention (prefilt.)",
+      "Strepto. zero-retention (prefilt.)"
+    )
+  )]
+  rss_series_levels <- c(
+    "Strepto. pre-refactor (all-pairs)",
+    "Strepto. pre-refactor (prefilt.)",
+    "Strepto. zero-retention (prefilt.)",
+    "Microbact. pre-refactor (all-pairs)",
+    "Microbact. pre-refactor (prefilt.)",
+    "Microbact. zero-retention (prefilt.)"
   )
+  rss_plot_dt <- rbindlist(list(
+    pre_rss_dt[, .(track, n_genomes = as.numeric(n_genomes), peak_rss_mb = as.numeric(peak_rss_mb), series_label)],
+    post_rss_dt
+  ))
+  rss_plot_dt[, series_factor := factor(series_label, levels = rss_series_levels)]
+  rss_series_colors <- c(
+    "Strepto. pre-refactor (all-pairs)" = "#E8A47C",
+    "Strepto. pre-refactor (prefilt.)" = "#E08754",
+    "Strepto. zero-retention (prefilt.)" = "#D55E00",
+    "Microbact. pre-refactor (all-pairs)" = "#7FB6D9",
+    "Microbact. pre-refactor (prefilt.)" = "#559EC9",
+    "Microbact. zero-retention (prefilt.)" = "#0072B2"
+  )
+  rss_series_linetypes <- c(
+    "Strepto. pre-refactor (all-pairs)" = "22",
+    "Strepto. pre-refactor (prefilt.)" = "42",
+    "Strepto. zero-retention (prefilt.)" = "solid",
+    "Microbact. pre-refactor (all-pairs)" = "22",
+    "Microbact. pre-refactor (prefilt.)" = "42",
+    "Microbact. zero-retention (prefilt.)" = "solid"
+  )
+  rss_series_shapes <- c(
+    "Strepto. pre-refactor (all-pairs)" = 2,
+    "Strepto. pre-refactor (prefilt.)" = 1,
+    "Strepto. zero-retention (prefilt.)" = 18,
+    "Microbact. pre-refactor (all-pairs)" = 2,
+    "Microbact. pre-refactor (prefilt.)" = 1,
+    "Microbact. zero-retention (prefilt.)" = 18
+  )
+  rss_series_sizes <- c(
+    "Strepto. pre-refactor (all-pairs)" = 1.9,
+    "Strepto. pre-refactor (prefilt.)" = 2.0,
+    "Strepto. zero-retention (prefilt.)" = 3.2,
+    "Microbact. pre-refactor (all-pairs)" = 1.9,
+    "Microbact. pre-refactor (prefilt.)" = 2.0,
+    "Microbact. zero-retention (prefilt.)" = 3.2
+  )
+
+  panel_c <- ggplot(rss_plot_dt, aes(x = n_genomes, y = peak_rss_mb)) +
+    geom_line(
+      aes(color = series_factor, linetype = series_factor, group = series_factor),
+      linewidth = 0.85
+    ) +
+    geom_point(
+      aes(color = series_factor, shape = series_factor, size = series_factor)
+    )
+
+  max_overlay_n <- max(ram_overlay_dt$n_genomes)
+  arrow_rows <- ram_overlay_dt[n_genomes == max_overlay_n]
+  for (arrow_idx in seq_len(nrow(arrow_rows))) {
+    arrow_entry <- arrow_rows[arrow_idx]
+    x_shift_mult <- if (grepl("^strepto", arrow_entry$track)) 1.12 else 1.24
+    y_mid_linear <- 0.5 * (arrow_entry$peak_rss_before_mb + arrow_entry$peak_rss_after_mb)
+    panel_c <- panel_c +
+      annotate(
+        "segment",
+        x = arrow_entry$n_genomes * x_shift_mult,
+        xend = arrow_entry$n_genomes * x_shift_mult,
+        y = arrow_entry$peak_rss_before_mb,
+        yend = arrow_entry$peak_rss_after_mb,
+        color = arrow_entry$cohort_color,
+        linewidth = 0.72,
+        arrow = arrow(ends = "last", type = "closed", length = unit(0.08, "inches"))
+      ) +
+      annotate(
+        "text",
+        x = arrow_entry$n_genomes * (x_shift_mult + 0.08),
+        y = y_mid_linear,
+        label = sprintf("-%0.1f%%\n(%.0f MB)", arrow_entry$rss_reduction_pct, arrow_entry$peak_rss_after_mb),
+        hjust = 0,
+        vjust = 0.5,
+        size = 2.40,
+        fontface = "bold",
+        color = arrow_entry$cohort_color,
+        lineheight = 0.92
+      )
+  }
+
+  reduction_range <- range(arrow_rows$rss_reduction_pct, na.rm = TRUE)
+  ram_subtitle_text <- if (length(unique(round(reduction_range, 1L))) == 1L) {
+    sprintf("Zero-retention streaming cuts N = %d RSS by %.1f%%", max_overlay_n, reduction_range[1L])
+  } else {
+    sprintf("Zero-retention streaming cuts N = %d RSS by %.1f%%-%.1f%%", max_overlay_n, reduction_range[1L], reduction_range[2L])
+  }
+
+  panel_c <- panel_c +
+    annotate(
+      "text",
+      x = peak_row$n_genomes[1L] * 0.94,
+      y = peak_rss_max * 1.04,
+      label = sprintf("Pre: %.0f MB (N=%d)", peak_rss_max, peak_row$n_genomes[1L]),
+      hjust = 1.0,
+      vjust = 0,
+      size = 2.50,
+      color = "#444444"
+    ) +
+    scale_x_continuous(
+      trans = "log2",
+      breaks = c(2, 4, 8, 16, 32, 64, 128),
+      expand = expansion(mult = c(0.06, 0.44))
+    ) +
+    scale_y_continuous(
+      limits = c(0, peak_rss_max * 1.18),
+      expand = c(0, 0),
+      labels = label_comma()
+    ) +
+    scale_color_manual(values = rss_series_colors, name = NULL) +
+    scale_linetype_manual(values = rss_series_linetypes, name = NULL) +
+    scale_shape_manual(values = rss_series_shapes, name = NULL) +
+    scale_size_manual(values = rss_series_sizes, name = NULL) +
+    labs(
+      title = "C   Peak Memory Scaling (Pre vs. Post)",
+      subtitle = ram_subtitle_text,
+      x = "Genomes (N)",
+      y = "Peak RSS (MB)"
+    ) +
+    panel_base_theme +
+    theme(
+      legend.position = "bottom",
+      legend.direction = "horizontal",
+      legend.text = element_text(size = 6.9),
+      legend.key.width = unit(1.15, "lines"),
+      legend.key.height = unit(0.68, "lines"),
+      legend.margin = margin(t = 2, b = 0)
+    ) +
+    guides(
+      color = guide_legend(ncol = 2L, byrow = FALSE, override.aes = list(linewidth = 0.85)),
+      linetype = guide_legend(ncol = 2L, byrow = FALSE),
+      shape = guide_legend(ncol = 2L, byrow = FALSE),
+      size = guide_legend(ncol = 2L, byrow = FALSE)
+    )
+} else {
+  panel_c <- ggplot(scaling_data, aes(x = n_genomes, y = peak_rss_mb)) +
+    geom_line(
+      aes(color = track_label, linetype = track_label, group = track_label),
+      linewidth = 0.95
+    ) +
+    geom_point(
+      aes(color = track_label, shape = track_label),
+      size = 2.4
+    ) +
+    annotate(
+      "text",
+      x = peak_row$n_genomes[1L] * 0.94,
+      y = peak_rss_max * 1.04,
+      label = sprintf("Peak: %.0f MB\n(%s, N=%d)", peak_rss_max, ifelse(grepl("^strepto", peak_row$track[1L]), "Strepto.", "Microbact."), peak_row$n_genomes[1L]),
+      hjust = 1.0,
+      vjust = 0,
+      size = 2.65,
+      fontface = "bold",
+      color = "#222222"
+    ) +
+    scale_x_continuous(
+      trans = "log2",
+      breaks = c(2, 4, 8, 16, 32, 64, 128),
+      expand = expansion(mult = c(0.06, 0.08))
+    ) +
+    scale_y_continuous(
+      limits = c(0, peak_rss_max * 1.22),
+      expand = c(0, 0),
+      labels = label_comma()
+    ) +
+    scale_color_manual(values = track_colors, name = NULL) +
+    scale_linetype_manual(values = track_linetypes, name = NULL) +
+    scale_shape_manual(values = track_shapes, name = NULL) +
+    labs(
+      title = "C   Peak Memory Scaling (N = 2..128)",
+      subtitle = "Bounded streaming RSS through 8,128 unordered pairs",
+      x = "Genomes (N)",
+      y = "Peak RSS (MB)"
+    ) +
+    panel_base_theme +
+    theme(
+      legend.position = "bottom",
+      legend.direction = "vertical",
+      legend.text = element_text(size = 7.6),
+      legend.key.width = unit(1.4, "lines"),
+      legend.key.height = unit(0.7, "lines"),
+      legend.margin = margin(t = 2, b = 0)
+    ) +
+    guides(
+      color = guide_legend(ncol = 1L, override.aes = list(linewidth = 0.9, size = 2.2)),
+      linetype = guide_legend(ncol = 1L),
+      shape = guide_legend(ncol = 1L)
+    )
+}
 
 render_figure_to_device <- function() {
   grid.newpage()
@@ -396,7 +580,7 @@ render_figure_to_device <- function() {
       nrow = 2L,
       ncol = 3L,
       heights = unit(c(0.09, 0.91), "npc"),
-      widths = unit(c(1.12, 1.15, 0.93), "null")
+      widths = unit(c(1.12, 1.12, if (has_ram_overlay) 1.14 else 0.93), "null")
     )
   ))
 

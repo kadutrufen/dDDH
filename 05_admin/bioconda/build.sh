@@ -2,7 +2,9 @@
 set -euo pipefail
 
 export CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-true}"
+export RUST_BACKTRACE=1
 
+# Pure-std Rust crate with zero external crate dependencies (no third-party license bundle needed)
 cargo install --no-track --locked --root "${PREFIX}" --path 02_scripts/core_rust
 
 install -d \
