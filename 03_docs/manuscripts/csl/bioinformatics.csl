@@ -402,7 +402,7 @@
       </if>
       <else>
         <names variable="composer">
-          <name and="text" delimiter-precedes-last="contextual" form="short" initialize="true"/>
+          <name and="text" delimiter-precedes-last="contextual" et-al-min="3" et-al-use-first="1" form="short" initialize="true"/>
           <et-al font-style="italic"/>
           <substitute>
             <names variable="author"/>
@@ -3275,13 +3275,13 @@
     </choose>
   </macro>
   <!-- Citation -->
-  <citation collapse="year" disambiguate-add-givenname="true" disambiguate-add-names="true" disambiguate-add-year-suffix="true" et-al-use-first="1" givenname-disambiguation-rule="primary-name">
+  <citation collapse="year" disambiguate-add-givenname="false" disambiguate-add-names="false" disambiguate-add-year-suffix="true" et-al-min="3" et-al-use-first="1">
     <sort>
       <key macro="date-sort-year"/>
       <key variable="status"/>
       <key macro="author-inline"/>
     </sort>
-    <layout delimiter=", " prefix="(" suffix=")">
+    <layout delimiter="; " prefix="(" suffix=")">
       <!-- more detail in Oxford Guide to Style, sect. 15.19 -->
       <group delimiter=": ">
         <group delimiter=", ">
@@ -3328,7 +3328,7 @@
               </choose>
             </else-if>
             <else-if match="any" variable="event-date issued">
-              <group delimiter=" ">
+              <group delimiter=", ">
                 <text macro="author-inline"/>
                 <text macro="date-short"/>
               </group>

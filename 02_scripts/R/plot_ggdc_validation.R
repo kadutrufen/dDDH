@@ -101,7 +101,7 @@ if (nrow(train_merged) < 2L) {
   stop("Expected at least 2 matched finite calibration pairs between --train-local-tsv and --train-bench-tsv.")
 }
 
-train_label_text <- sprintf("Calibration panel (n = %d)", nrow(train_merged))
+train_label_text <- sprintf("Calibration (n = %d)", nrow(train_merged))
 train_plot_table <- train_merged[, .(
   ggdc_f2 = as.numeric(ggdc_dddh_f2),
   local_f2 = as.numeric(dddh_f2_pct),
@@ -140,33 +140,33 @@ if (has_holdout) {
   cohort_levels <- c(train_label_text, holdout_label_text)
   cohort_colors <- setNames(c("#0072B2", "#D55E00"), cohort_levels)
   cohort_shapes <- setNames(c(16, 18), cohort_levels)
-  cohort_sizes <- setNames(c(2.15, 2.75), cohort_levels)
+  cohort_sizes <- setNames(c(2.6, 3.2), cohort_levels)
 } else {
   combined_plot_table <- copy(train_plot_table)
   cohort_levels <- c(train_label_text)
   cohort_colors <- setNames(c("#0072B2"), cohort_levels)
   cohort_shapes <- setNames(c(16), cohort_levels)
-  cohort_sizes <- setNames(c(2.2), cohort_levels)
+  cohort_sizes <- setNames(c(2.7), cohort_levels)
 }
 combined_plot_table[, cohort_factor := factor(cohort_group, levels = cohort_levels)]
 
-panel_base_theme <- theme_bw(base_size = 10.2) +
+panel_base_theme <- theme_bw(base_size = 13.5) +
   theme(
-    panel.background = element_rect(fill = "white", color = "#333333", linewidth = 0.5),
+    panel.background = element_rect(fill = "white", color = "#333333", linewidth = 0.65),
     plot.background = element_rect(fill = "white", color = NA),
-    panel.grid.major = element_line(color = "#EAEAEA", linewidth = 0.35),
+    panel.grid.major = element_line(color = "#EAEAEA", linewidth = 0.40),
     panel.grid.minor = element_blank(),
-    axis.title = element_text(face = "bold", size = 9.6, color = "#1A1A1A"),
-    axis.text = element_text(size = 8.5, color = "#222222"),
-    plot.title = element_text(face = "bold", size = 11.0, hjust = 0, color = "#111111"),
-    plot.subtitle = element_text(size = 8.2, hjust = 0, color = "#444444"),
-    plot.margin = margin(t = 6, r = 10, b = 6, l = 8),
+    axis.title = element_text(face = "bold", size = 15.5, color = "#111111"),
+    axis.text = element_text(size = 13.2, color = "#222222"),
+    plot.title = element_text(face = "bold", size = 15.8, hjust = 0, color = "#111111"),
+    plot.subtitle = element_text(size = 11.4, hjust = 0, color = "#444444"),
+    plot.margin = margin(t = 8, r = 12, b = 6, l = 10),
     legend.background = element_rect(fill = "white", color = NA),
     legend.key = element_rect(fill = "white", color = NA),
     legend.position = "bottom",
     legend.direction = "horizontal",
-    legend.text = element_text(size = 7.9),
-    legend.key.size = unit(0.85, "lines"),
+    legend.text = element_text(size = 11.8),
+    legend.key.size = unit(1.0, "lines"),
     legend.margin = margin(t = 2, b = 0)
   )
 
@@ -215,54 +215,54 @@ panel_a <- ggplot(combined_plot_table, aes(x = ggdc_f2, y = local_f2)) +
   ) +
   annotate(
     "label",
-    x = parity_lower + 1.5,
+    x = parity_lower + 1.2,
     y = parity_upper - 1.0,
     label = parity_annotation_text,
     hjust = 0,
     vjust = 1,
-    size = 2.55,
+    size = 3.05,
     color = "#1A1A1A",
-    fill = alpha("white", 0.92),
-    label.padding = unit(0.32, "lines"),
-    linewidth = 0.3
+    fill = alpha("white", 0.94),
+    label.padding = unit(0.28, "lines"),
+    linewidth = 0.35
   ) +
   annotate(
     "text",
-    x = 69.0,
-    y = parity_lower + 1.4,
+    x = 68.8,
+    y = parity_lower + 1.6,
     label = "70%\nspecies",
     hjust = 1,
     vjust = 0,
-    size = 2.25,
+    size = 3.45,
     fontface = "bold",
     color = "#007A59",
-    lineheight = 0.92
+    lineheight = 0.90
   ) +
   annotate(
     "text",
-    x = 80.0,
-    y = parity_lower + 1.4,
+    x = 80.2,
+    y = parity_lower + 1.6,
     label = "79%\nsubsp.",
     hjust = 0,
     vjust = 0,
-    size = 2.25,
+    size = 3.45,
     fontface = "bold",
     color = "#9E4F7C",
-    lineheight = 0.92
+    lineheight = 0.90
   ) +
-  scale_x_continuous(limits = c(parity_lower, parity_upper), breaks = seq(0, 100, by = 10), expand = c(0.01, 0.01)) +
-  scale_y_continuous(limits = c(parity_lower, parity_upper), breaks = seq(0, 100, by = 10), expand = c(0.01, 0.01)) +
+  scale_x_continuous(limits = c(parity_lower, parity_upper), breaks = seq(0, 100, by = 20), expand = c(0.01, 0.01)) +
+  scale_y_continuous(limits = c(parity_lower, parity_upper), breaks = seq(0, 100, by = 20), expand = c(0.01, 0.01)) +
   scale_color_manual(values = cohort_colors, name = NULL) +
   scale_shape_manual(values = cohort_shapes, name = NULL) +
   scale_size_manual(values = cohort_sizes, name = NULL) +
   labs(
-    title = "A   Formula 2 dDDH Parity & Model C.I.s",
-    subtitle = "Vertical bars show quadratic logit-variance Model C.I. envelope",
+    title = "A   Formula 2 dDDH Parity",
+    subtitle = "Vertical bars: quadratic Model C.I.s",
     x = "Official GGDC 3.0 Formula 2 dDDH (%)",
-    y = "Local dddh (--preset ggdc3) dDDH (%)"
+    y = "Local dddh Formula 2 dDDH (%)"
   ) +
   panel_base_theme +
-  guides(color = guide_legend(nrow = 1L, override.aes = list(size = 2.6, linewidth = 0.5)))
+  guides(color = guide_legend(nrow = 1L, override.aes = list(size = 3.1, linewidth = 0.6)))
 
 # --- Panel B: Bland-Altman Residuals vs. DEC-007 Envelope ---
 max_abs_residual <- max(abs(combined_plot_table$residual_f2), abs(train_statistics$loa_low), abs(train_statistics$loa_high), na.rm = TRUE)
@@ -307,25 +307,25 @@ panel_b <- ggplot(combined_plot_table, aes(x = ggdc_f2, y = residual_f2)) +
   ) +
   annotate(
     "label",
-    x = parity_lower + 1.5,
-    y = residual_y_limit * 0.95,
+    x = parity_lower + 1.2,
+    y = residual_y_limit * 0.96,
     label = bland_altman_annotation_text,
     hjust = 0,
     vjust = 1,
-    size = 2.55,
+    size = 3.05,
     color = "#1A1A1A",
-    fill = alpha("white", 0.92),
-    label.padding = unit(0.32, "lines"),
-    linewidth = 0.3
+    fill = alpha("white", 0.94),
+    label.padding = unit(0.28, "lines"),
+    linewidth = 0.35
   ) +
   annotate(
     "text",
     x = parity_upper - 1.5,
     y = 2.58,
-    label = "DEC-007 gate: +2.5 pp",
+    label = "Acceptance gate: +2.5 pp",
     hjust = 1,
     vjust = 0,
-    size = 2.30,
+    size = 3.30,
     fontface = "italic",
     color = "#007A59"
   ) +
@@ -333,36 +333,36 @@ panel_b <- ggplot(combined_plot_table, aes(x = ggdc_f2, y = residual_f2)) +
     "text",
     x = parity_upper - 1.5,
     y = -2.58,
-    label = "DEC-007 gate: -2.5 pp",
+    label = "Acceptance gate: -2.5 pp",
     hjust = 1,
     vjust = 1,
-    size = 2.30,
+    size = 3.30,
     fontface = "italic",
     color = "#007A59"
   ) +
   annotate(
     "text",
-    x = 70.9,
-    y = -residual_y_limit * 0.94,
+    x = 68.5,
+    y = -2.35,
     label = "70% cutoff",
-    hjust = 0,
+    hjust = 1,
     vjust = 0,
-    size = 2.25,
-    color = "#666666"
+    size = 3.30,
+    color = "#555555"
   ) +
-  scale_x_continuous(limits = c(parity_lower, parity_upper), breaks = seq(0, 100, by = 10), expand = c(0.01, 0.01)) +
+  scale_x_continuous(limits = c(parity_lower, parity_upper), breaks = seq(0, 100, by = 20), expand = c(0.01, 0.01)) +
   scale_y_continuous(limits = c(-residual_y_limit, residual_y_limit), expand = c(0.01, 0.01)) +
   scale_color_manual(values = cohort_colors, name = NULL) +
   scale_shape_manual(values = cohort_shapes, name = NULL) +
   scale_size_manual(values = cohort_sizes, name = NULL) +
   labs(
-    title = "B   Bland-Altman Residuals (Formula 2)",
-    subtitle = "Solid/dashed blue: mean bias & 95% LoA; green band: +/-2.5 pp gate",
+    title = "B   Bland-Altman Residuals",
+    subtitle = "Blue: mean bias & 95% LoA; green: +/-2.5 pp gate",
     x = "Official GGDC 3.0 Formula 2 dDDH (%)",
     y = "Residual: Local - GGDC 3.0 (pp)"
   ) +
   panel_base_theme +
-  guides(color = guide_legend(nrow = 1L, override.aes = list(size = 2.6)))
+  guides(color = guide_legend(nrow = 1L, override.aes = list(size = 3.1)))
 
 # --- Panel C: Speed vs. Accuracy Pareto Frontier (n = 56) ---
 pareto_table <- copy(leaderboard_table)
@@ -383,13 +383,13 @@ if (!("is_pareto_optimal_d4" %in% names(pareto_table))) {
 }
 
 short_label_map <- c(
-  w38_btop_query_only_aln_len_dust_no = "w38 query-only\naln_len (default)",
-  w38_btop_exact_aln_len_dust_soft = "w38 exact\naln_len (soft)",
-  w38_btop_exact_aln_len_dust_no = "w38 exact\naln_len (no DUST)",
-  w46_btop_exact_aln_len_dust_no = "w46 exact\naln_len",
-  w28_btop_exact_aln_len_dust_no = "w28 exact\naln_len",
-  w38_btop_query_only_mean_dust_soft = "w38 query-only\nmean (soft)",
-  w38_btop_exact_mean_dust_no = "w38 exact\nmean (no DUST)",
+  w38_btop_query_only_aln_len_dust_no = "w38 query-only,\naln_len (default)",
+  w38_btop_exact_aln_len_dust_soft = "w38 exact,\naln_len (soft)",
+  w38_btop_exact_aln_len_dust_no = "w38 exact,\naln_len (no DUST)",
+  w46_btop_exact_aln_len_dust_no = "w46 exact,\naln_len",
+  w28_btop_exact_aln_len_dust_no = "w28 exact,\naln_len",
+  w38_btop_query_only_mean_dust_soft = "w38 query-only,\nmean span (soft)",
+  w38_btop_exact_mean_dust_no = "w38 exact,\nmean span (no DUST)",
   engine_nucmer = "nucmer\n(MUMmer4)"
 )
 
@@ -401,49 +401,49 @@ pareto_table[, display_name := ifelse(
 
 pareto_table[, tier_label := ifelse(
   profile_name == "w38_btop_query_only_aln_len_dust_no",
-  "Default (--preset ggdc3)",
+  "Default (ggdc3)",
   ifelse(is_pareto_optimal_d4, "Pareto-optimal", "Dominated")
 )]
-tier_levels <- c("Default (--preset ggdc3)", "Pareto-optimal", "Dominated")
+tier_levels <- c("Default (ggdc3)", "Pareto-optimal", "Dominated")
 present_tiers <- tier_levels[tier_levels %in% pareto_table$tier_label]
 pareto_table[, tier_factor := factor(tier_label, levels = present_tiers)]
 
 tier_colors <- c(
-  "Default (--preset ggdc3)" = "#D55E00",
+  "Default (ggdc3)" = "#D55E00",
   "Pareto-optimal" = "#0072B2",
   "Dominated" = "#6E6E6E"
 )[present_tiers]
 tier_shapes <- c(
-  "Default (--preset ggdc3)" = 18,
+  "Default (ggdc3)" = 18,
   "Pareto-optimal" = 16,
   "Dominated" = 17
 )[present_tiers]
 tier_sizes <- c(
-  "Default (--preset ggdc3)" = 4.0,
-  "Pareto-optimal" = 2.9,
-  "Dominated" = 2.6
+  "Default (ggdc3)" = 4.6,
+  "Pareto-optimal" = 3.4,
+  "Dominated" = 3.1
 )[present_tiers]
 
 # Deterministic label placement multipliers for the 8 n=56 benchmark profiles (generic fallback otherwise)
 x_label_multiplier_map <- c(
-  w38_btop_query_only_aln_len_dust_no = 1.07,
-  w38_btop_exact_aln_len_dust_soft = 1.08,
-  w38_btop_exact_aln_len_dust_no = 0.93,
-  w46_btop_exact_aln_len_dust_no = 0.93,
-  w28_btop_exact_aln_len_dust_no = 1.06,
-  w38_btop_query_only_mean_dust_soft = 1.07,
-  w38_btop_exact_mean_dust_no = 0.93,
-  engine_nucmer = 0.94
+  w38_btop_query_only_aln_len_dust_no = 1.09,
+  w38_btop_exact_aln_len_dust_soft = 1.12,
+  w38_btop_exact_aln_len_dust_no = 0.89,
+  w46_btop_exact_aln_len_dust_no = 0.89,
+  w28_btop_exact_aln_len_dust_no = 1.08,
+  w38_btop_query_only_mean_dust_soft = 1.09,
+  w38_btop_exact_mean_dust_no = 0.89,
+  engine_nucmer = 0.92
 )
 y_label_multiplier_map <- c(
   w38_btop_query_only_aln_len_dust_no = 0.92,
-  w38_btop_exact_aln_len_dust_soft = 1.24,
-  w38_btop_exact_aln_len_dust_no = 0.78,
-  w46_btop_exact_aln_len_dust_no = 1.12,
-  w28_btop_exact_aln_len_dust_no = 1.00,
-  w38_btop_query_only_mean_dust_soft = 0.92,
-  w38_btop_exact_mean_dust_no = 1.28,
-  engine_nucmer = 0.72
+  w38_btop_exact_aln_len_dust_soft = 1.32,
+  w38_btop_exact_aln_len_dust_no = 0.72,
+  w46_btop_exact_aln_len_dust_no = 1.18,
+  w28_btop_exact_aln_len_dust_no = 0.82,
+  w38_btop_query_only_mean_dust_soft = 1.28,
+  w38_btop_exact_mean_dust_no = 1.48,
+  engine_nucmer = 0.65
 )
 label_hjust_map <- c(
   w38_btop_query_only_aln_len_dust_no = 0.0,
@@ -463,21 +463,21 @@ pareto_table[, label_hjust := ifelse(profile_name %in% names(label_hjust_map), l
 frontier_line_table <- pareto_table[is_pareto_optimal_d4 == TRUE]
 setorder(frontier_line_table, wall_sec, mae_plot)
 
-wall_min_plot <- min(pareto_table$wall_sec, pareto_table$label_x) * 0.56
-wall_max_plot <- max(pareto_table$wall_sec, pareto_table$label_x) * 1.25
-mae_min_plot <- min(pareto_table$mae_plot, 0.002) * 0.52
-mae_max_plot <- max(pareto_table$mae_plot, 0.002) * 1.75
+wall_min_plot <- min(pareto_table$wall_sec, pareto_table$label_x) * 0.42
+wall_max_plot <- max(pareto_table$wall_sec, pareto_table$label_x) * 1.28
+mae_min_plot <- min(pareto_table$mae_plot, 0.002) * 0.48
+mae_max_plot <- max(pareto_table$mae_plot, 0.002) * 2.00
 
 panel_c <- ggplot(pareto_table, aes(x = wall_sec, y = mae_plot)) +
-  geom_hline(yintercept = 0.002, linetype = "dashed", color = "#007A59", linewidth = 0.62) +
+  geom_hline(yintercept = 0.002, linetype = "dashed", color = "#007A59", linewidth = 0.70) +
   annotate(
     "text",
-    x = wall_max_plot * 0.96,
-    y = 0.002 * 1.12,
-    label = "DEC-007 gate: d4 MAE <= 0.002",
+    x = wall_max_plot * 0.97,
+    y = 0.002 * 0.87,
+    label = "Target gate: d4 MAE <= 0.002",
     hjust = 1,
-    vjust = 0,
-    size = 2.30,
+    vjust = 1,
+    size = 3.30,
     fontface = "italic",
     color = "#007A59"
   )
@@ -489,7 +489,7 @@ if (nrow(frontier_line_table) >= 2L) {
       aes(x = wall_sec, y = mae_plot),
       inherit.aes = FALSE,
       color = "#0072B2",
-      linewidth = 0.80,
+      linewidth = 0.90,
       linetype = "solid",
       alpha = 0.85
     )
@@ -499,8 +499,8 @@ panel_c <- panel_c +
   geom_segment(
     aes(xend = label_x, yend = label_y),
     color = "#BDBDBD",
-    linewidth = 0.30,
-    alpha = 0.8
+    linewidth = 0.35,
+    alpha = 0.85
   ) +
   geom_point(
     aes(color = tier_factor, shape = tier_factor, size = tier_factor),
@@ -509,8 +509,8 @@ panel_c <- panel_c +
   geom_text(
     aes(x = label_x, y = label_y, label = display_name, hjust = label_hjust,
         color = tier_factor, fontface = ifelse(profile_name == "w38_btop_query_only_aln_len_dust_no", "bold", "plain")),
-    size = 2.25,
-    lineheight = 0.90,
+    size = 3.35,
+    lineheight = 0.88,
     show.legend = FALSE
   ) +
   scale_x_log10(
@@ -525,66 +525,38 @@ panel_c <- panel_c +
   scale_shape_manual(values = tier_shapes, name = NULL) +
   scale_size_manual(values = tier_sizes, name = NULL) +
   labs(
-    title = sprintf("C   Speed vs. Accuracy Pareto (%d profiles)", nrow(pareto_table)),
-    subtitle = "Wall time (--jobs 18) vs. GGDC 3.0 Formula 2 d4 MAE (log-log)",
+    title = sprintf("C   Speed vs. Accuracy (%d profiles)", nrow(pareto_table)),
+    subtitle = "Wall time (18 workers) vs. d4 MAE (log-log)",
     x = "Wall-Clock Time (s)",
     y = "Formula 2 d4 MAE vs. GGDC 3.0"
   ) +
   panel_base_theme +
-  guides(color = guide_legend(nrow = 1L, override.aes = list(size = 2.7)))
-
-main_title_text <- if (has_holdout) {
-  sprintf("GGDC 3.0 Empirical Validation (Calibration n = %d + External Holdout n = %d)",
-          train_statistics$pair_total, holdout_statistics$pair_total)
-} else {
-  sprintf("GGDC 3.0 Empirical Validation Across %d Stratified Bacterial Genome Pairs",
-          train_statistics$pair_total)
-}
-main_subtitle_text <- "Default --preset ggdc3 (blastn, word-size 38, aln_len, btop_query_only, dust no, soft-masking false) with native log-distance GLM (GGDC3_VALIDATED_N56)"
+  guides(color = guide_legend(nrow = 1L, override.aes = list(size = 3.2)))
 
 render_validation_figure <- function() {
   grid.newpage()
   pushViewport(viewport(
     layout = grid.layout(
-      nrow = 2L,
+      nrow = 1L,
       ncol = 3L,
-      heights = unit(c(0.095, 0.905), "npc"),
-      widths = unit(c(1.0, 1.0, 1.12), "null")
+      widths = unit(c(1.0, 1.0, 1.15), "null")
     )
   ))
 
-  pushViewport(viewport(layout.pos.row = 1L, layout.pos.col = 1:3))
-  grid.rect(gp = gpar(fill = "white", col = NA))
-  grid.text(
-    main_title_text,
-    x = unit(0.015, "npc"),
-    y = unit(0.68, "npc"),
-    just = c("left", "center"),
-    gp = gpar(fontsize = 13.2, fontface = "bold", col = "#111111")
-  )
-  grid.text(
-    main_subtitle_text,
-    x = unit(0.015, "npc"),
-    y = unit(0.24, "npc"),
-    just = c("left", "center"),
-    gp = gpar(fontsize = 8.9, col = "#444444")
-  )
-  popViewport()
-
-  print(panel_a, vp = viewport(layout.pos.row = 2L, layout.pos.col = 1L))
-  print(panel_b, vp = viewport(layout.pos.row = 2L, layout.pos.col = 2L))
-  print(panel_c, vp = viewport(layout.pos.row = 2L, layout.pos.col = 3L))
+  print(panel_a, vp = viewport(layout.pos.row = 1L, layout.pos.col = 1L))
+  print(panel_b, vp = viewport(layout.pos.row = 1L, layout.pos.col = 2L))
+  print(panel_c, vp = viewport(layout.pos.row = 1L, layout.pos.col = 3L))
   popViewport()
 }
 
 dir.create(dirname(cli_options$`out-pdf`), recursive = TRUE, showWarnings = FALSE)
 dir.create(dirname(cli_options$`out-png`), recursive = TRUE, showWarnings = FALSE)
 
-pdf(cli_options$`out-pdf`, width = 16.5, height = 5.9, bg = "white", useDingbats = FALSE)
+pdf(cli_options$`out-pdf`, width = 15.0, height = 5.6, bg = "white", useDingbats = FALSE)
 render_validation_figure()
 invisible(dev.off())
 
-png(cli_options$`out-png`, width = 16.5, height = 5.9, units = "in", res = 300, bg = "white")
+png(cli_options$`out-png`, width = 15.0, height = 5.6, units = "in", res = 300, bg = "white")
 render_validation_figure()
 invisible(dev.off())
 
