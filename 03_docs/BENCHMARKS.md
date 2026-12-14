@@ -84,6 +84,10 @@ Tracked pre-registered files:
 
 Representative boundary predictions: `P13533 <-> GCF_050156205.1` (`67.3%` GGDC vs. `67.38%` local), `P5369 <-> P12468` (`71.4%` vs. `71.46%`), `P13533 <-> UV294A` (`72.6%` vs. `72.64%`).
 
+![Figure 1: GGDC 3.0 Formula 2 dDDH calibration parity, Bland-Altman residuals, and Stage A Pareto frontier across n = 56 calibration pairs and n = 35 zero-refit external holdout pairs](figures/ggdc_validation_figure.png)
+
+*Figure 1. Official GGDC 3.0 Formula 2 dDDH% parity with Model C.I.s (Panel A), Bland-Altman residuals against the ±2.5 pp `DEC-007` acceptance envelope (Panel B), and Stage A wall-time versus $d_4$ MAE Pareto frontier across 8 aligner/trimming profiles (Panel C), overlaying the `n = 56` calibration cohort and `n = 35` strictly out-of-sample external holdout cohort (`n = 91` total pairs).*
+
 ---
 
 ## 3. Calibration Panel Validation (`n = 56`, Milestone 2)
@@ -181,6 +185,23 @@ Removing retained contig byte buffers from `GenomeQualityControl` and streaming 
 | `streptomyces_prefiltered` | 64 | 423 / 423 | 1,138.41 | 811.70 | **-28.70%** (-326.71 MB) | 426.28 | 437.46 |
 | `streptomyces_prefiltered` | 128 | 1,460 / 1,460 | 2,208.47 | 849.71 | **-61.53%** (-1,358.76 MB) | 1,437.45 | 1,451.77 |
 
+![Figure 2: All-vs-all genome scaling from N = 2 to 128 across four tracks, pipeline phase shares, and pre- vs. post-refactor bounded Peak RSS](figures/genome_scaling_figure.png)
+
+*Figure 2. All-vs-all wall-clock scaling from `N = 2` to `128` genomes across prefiltered and unprefiltered *Microbacterium* (`~3.5 Mb`) and *Streptomyces* (`~8.3 Mb`) ladders (Panel A), wall-equivalent pipeline phase breakdown showing <1.2% Rust overhead (Panel B), and Peak RSS reduction after eliminating $O(N)$ contig retention (Panel C).*
+
+---
+
+## 4.3 Real Cohort Case Studies & 2D `skani` OGRI Guardrail Landscape
+
+Applied to two full bacterial cohorts (`--preset ggdc3 --calibrate --ani --bootstrap 100 --jobs 18`):
+- ***Microbacterium* (`n = 173`, `14,878` pairs):** `--prefilter-ani 80.0 --prefilter-af 5.0` skips `13,840/14,878` (`93.0%`) pairs and finishes in `239 s`. Closest calibrated hit to isolate `microbacterium_fma12` is *M. proteolyticum* CECT 8356 (`44.70%` local, Model C.I. `42.05%–47.38%`; `44.5%` official GGDC 3.0), confirming novel species status (`<70%`).
+- ***Streptomyces* (`n = 99`, `4,851` pairs):** `--prefilter-ani 85.0 --prefilter-af 5.0` skips `3,560/4,851` (`73.4%`) pairs and resolves `22` calibrated 70% species clusters (`6` NCBI-anchored, `16` Antarctic isolate-only), flagging boundary pair `P5369 <-> P12468` in Cluster `C18` (`71.46%` local / `71.4%` GGDC 3.0, Model C.I. `[68.2%, 74.5%]` crossing `70%`).
+- **895-genome OGRI guardrail landscape (`102,449` `skani` edges):** Detects `2,243` `SKANI_HIGH_ANI_LOW_AF` (`ANI >= 95%`, `min_af < 10%`) artifacts (`2,241` blocked by `--prefilter-af 5.0`), including `GCA_003243975.1 <-> GCA_003244105.1` (`100%` ANI, `1.0%` AF, `56.3%` GGDC F2 on `1.55%` coverage), while retaining `36/36` (`100%`, `0` FN) reliable `>50%` GGDC biological pairs.
+
+![Figure 3: Microbacterium fma12 novel species screening, Antarctic Streptomyces 70% clustering, and 895-genome 2D skani OGRI artifact guardrail landscape](figures/cohort_case_studies_figure.png)
+
+*Figure 3. Real cohort applications and OGRI artifact guardrails: top-15 ranked *Microbacterium* `fma12` hits with Model C.I.s (Panel A), 70% species cluster distribution across 99 *Streptomyces* assemblies highlighting boundary pair `P5369 <-> P12468` (Panel B), and 895-genome `(skani ANI, min AF)` prefilter guardrail landscape (Panel C).*
+
 ---
 
 ## 5. Extended CLI, Validation, & Figure Reproduction Commands
@@ -221,6 +242,9 @@ Rscript 02_scripts/R/plot_ggdc_validation.R \
 # Reproduce Figure 2 (N = 2..128 scaling + bounded-RAM overlay)
 Rscript 02_scripts/R/plot_scaling_benchmark.R \
   --ram-comparison-tsv 04_results/benchmarks/ram_optimization_comparison.tsv
+
+# Reproduce Figure 3 (Microbacterium/Streptomyces cohorts + 895-genome OGRI guardrails)
+Rscript 02_scripts/R/plot_cohort_case_studies.R
 ```
 
 - **Bioconda packaging & release procedure:** See [`05_admin/bioconda/meta.yaml`](../05_admin/bioconda/meta.yaml), [`05_admin/bioconda/build.sh`](../05_admin/bioconda/build.sh), and [`05_admin/bioconda/RELEASE_V0_1_0_CHECKLIST.md`](../05_admin/bioconda/RELEASE_V0_1_0_CHECKLIST.md).

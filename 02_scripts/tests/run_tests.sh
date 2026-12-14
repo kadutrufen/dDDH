@@ -1286,11 +1286,16 @@ if Rscript "${REPO_ROOT}/02_scripts/R/evaluate_external_holdout.R" \
 fi
 echo "      evaluate_external_holdout.R verified: 0 training overlap, zero refit, leakage guard active"
 
-echo "[12/12] Testing plot_ggdc_validation.R (with & without holdout overlay) and RAM overlay in plot_scaling_benchmark.R..."
+echo "[12/12] Testing plot_ggdc_validation.R, plot_scaling_benchmark.R (--ram-comparison-tsv), and plot_cohort_case_studies.R..."
 MOCK_LEADERBOARD_TSV="${MOCK_HOLDOUT_DIR}/mock_leaderboard.tsv"
 MOCK_RAM_COMP_TSV="${MOCK_HOLDOUT_DIR}/mock_ram_comp.tsv"
-Rscript - "${MOCK_LEADERBOARD_TSV}" "${MOCK_RAM_COMP_TSV}" <<'RSCRIPT'
-suppressPackageStartupMessages(library(data.table))
+MOCK_COHORT_DIR="${MOCK_HOLDOUT_DIR}/mock_cohort_fig3"
+mkdir -p "${MOCK_COHORT_DIR}"
+Rscript - "${MOCK_LEADERBOARD_TSV}" "${MOCK_RAM_COMP_TSV}" "${MOCK_COHORT_DIR}" <<'RSCRIPT'
+suppressPackageStartupMessages({
+  library(data.table)
+  library(jsonlite)
+})
 cli_args <- commandArgs(trailingOnly = TRUE)
 leaderboard_table <- data.table(
   profile_name = c("w38_btop_query_only_aln_len_dust_no", "w46_btop_exact_aln_len_dust_no", "engine_nucmer"),
@@ -1307,6 +1312,61 @@ ram_comparison_table <- data.table(
   rss_reduction_pct = c(67.09, 69.93, 29.11, 59.44)
 )
 fwrite(ram_comparison_table, cli_args[2], sep = "\t")
+
+cohort_dir <- cli_args[3]
+mock_fma_hits <- data.table(
+  partner = c("GCF_014192415.1", "GCF_000000015.1", "GCF_000000025.1"),
+  organism_name = c("Microbacterium proteolyticum", "Microbacterium enclense", "Microbacterium luticellae"),
+  strain = c("CECT 8356", "NIO-1002", "YY-01"),
+  status = c("OK", "OK", "PREFILTERED_BELOW_AF_CUTOFF"),
+  dddh_f2_pct = c(44.70, 31.10, NA_real_),
+  dddh_f2_ci_low = c(42.05, 28.60, NA_real_),
+  dddh_f2_ci_high = c(47.38, 33.70, NA_real_),
+  skani_ani = c(91.4, 86.2, 82.1),
+  skani_af_query = c(52.0, 31.0, 1.8),
+  skani_af_ref = c(50.0, 29.0, 1.5)
+)
+fwrite(mock_fma_hits, file.path(cohort_dir, "fma12_top_hits.tsv"), sep = "\t")
+
+write_json(
+  list(summary = list(unique_genomes = 10L, pairs_evaluated = 45L, prefiltered_pairs = 40L, total_elapsed_ms = 12000L)),
+  file.path(cohort_dir, "microbacterium_manifest.json"),
+  auto_unbox = TRUE
+)
+mock_strep_clusters <- data.table(
+  genome = c("GCF_1", "P100", "P5369", "P12468", "P200"),
+  cluster_id = c(1L, 1L, 2L, 2L, 3L),
+  source_group = c("ncbi_ref", "streptomyces_isolate_fasta", "streptomyces_isolate_fasta", "streptomyces_isolate_fasta", "streptomyces_isolate_fasta")
+)
+fwrite(mock_strep_clusters, file.path(cohort_dir, "strep_clusters.tsv"), sep = "\t")
+write_json(
+  list(summary = list(unique_genomes = 5L, pairs_evaluated = 10L, prefiltered_pairs = 7L, total_elapsed_ms = 8000L)),
+  file.path(cohort_dir, "streptomyces_manifest.json"),
+  auto_unbox = TRUE
+)
+mock_boundary <- data.table(
+  query_label = "P12468",
+  ref_label = "P5369",
+  dddh_f2_pct = 71.46,
+  dddh_f2_ci_low = 68.22,
+  dddh_f2_ci_high = 74.49
+)
+fwrite(mock_boundary, file.path(cohort_dir, "boundary.tsv"), sep = "\t")
+mock_skani <- data.table(
+  ANI = c(83.5, 92.1, 98.4, 99.8),
+  Align_fraction_ref = c(18.0, 55.0, 2.1, 1.0),
+  Align_fraction_query = c(16.0, 54.0, 2.0, 1.0)
+)
+fwrite(mock_skani, file.path(cohort_dir, "skani_all.tsv"), sep = "\t")
+mock_n56 <- data.table(
+  query_fasta = c("genome_a.fna", "GCA_003243975.1.fna"),
+  ref_fasta = c("genome_b.fna", "GCA_003244105.1.fna"),
+  ggdc_dddh_f2 = c(74.2, 56.3),
+  local_mean_cov = c(0.68, 0.0155),
+  panel_skani_ani = c(96.9, 100.0),
+  panel_skani_af_min = c(65.0, 1.0)
+)
+fwrite(mock_n56, file.path(cohort_dir, "n56_bench.tsv"), sep = "\t")
 RSCRIPT
 
 Rscript "${REPO_ROOT}/02_scripts/R/plot_ggdc_validation.R" \
@@ -1330,18 +1390,32 @@ Rscript "${REPO_ROOT}/02_scripts/R/plot_scaling_benchmark.R" \
   --out-pdf "${OUTPUT_DIR}/mock_scaling_ram.pdf" \
   --out-png "${OUTPUT_DIR}/mock_scaling_ram.png"
 
+Rscript "${REPO_ROOT}/02_scripts/R/plot_cohort_case_studies.R" \
+  --fma12-hits-tsv "${MOCK_COHORT_DIR}/fma12_top_hits.tsv" \
+  --microbacterium-manifest-json "${MOCK_COHORT_DIR}/microbacterium_manifest.json" \
+  --streptomyces-clusters-tsv "${MOCK_COHORT_DIR}/strep_clusters.tsv" \
+  --streptomyces-manifest-json "${MOCK_COHORT_DIR}/streptomyces_manifest.json" \
+  --boundary-candidates-tsv "${MOCK_COHORT_DIR}/boundary.tsv" \
+  --skani-all-tsv "${MOCK_COHORT_DIR}/skani_all.tsv" \
+  --n56-bench-tsv "${MOCK_COHORT_DIR}/n56_bench.tsv" \
+  --holdout-bench-tsv "" \
+  --out-pdf "${MOCK_COHORT_DIR}/mock_cohort_case_studies.pdf" \
+  --out-png "${MOCK_COHORT_DIR}/mock_cohort_case_studies.png"
+
 for figure_artifact in \
   "${MOCK_HOLDOUT_DIR}/mock_validation.pdf" \
   "${MOCK_HOLDOUT_DIR}/mock_validation.png" \
   "${MOCK_HOLDOUT_DIR}/mock_validation_holdout.pdf" \
   "${MOCK_HOLDOUT_DIR}/mock_validation_holdout.png" \
   "${OUTPUT_DIR}/mock_scaling_ram.pdf" \
-  "${OUTPUT_DIR}/mock_scaling_ram.png"; do
+  "${OUTPUT_DIR}/mock_scaling_ram.png" \
+  "${MOCK_COHORT_DIR}/mock_cohort_case_studies.pdf" \
+  "${MOCK_COHORT_DIR}/mock_cohort_case_studies.png"; do
   if [[ ! -s "${figure_artifact}" ]]; then
     echo "FAIL: Missing or empty smoke figure artifact: ${figure_artifact}" >&2
     exit 1
   fi
 done
-echo "      plot_ggdc_validation.R (with/without holdout) and plot_scaling_benchmark.R (--ram-comparison-tsv) verified"
+echo "      plot_ggdc_validation.R, plot_scaling_benchmark.R, and plot_cohort_case_studies.R verified"
 
 echo "=== SMOKE TEST SUITE SUCCEEDED ==="

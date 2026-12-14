@@ -61,6 +61,8 @@ Use `-profile pbs_metacentrum` on PBS Pro clusters to enable per-node `$SCRATCHD
 - **External holdout (`n = 35` unseen pairs, 4 genera, zero refitting):** $d_4$ $r = 0.999989$ ($\text{MAE} = 0.000485$), Formula 2 dDDH $\text{MAE} = 0.0628\text{ pp}$ (`0.0535 pp` across `n = 11` in `[60%, 80%]`), `100.0%` (`35/35`) Model C.I. coverage, and `100.0%` (`35/35`) concordance at 70% and 79%.
 - **Scaling & memory (`N = 2..128`, 18 workers):** Up to `7.55x` faster with `skani` prefiltering (`162.1 s` for 128 *Microbacterium*; `1,437.5 s` for 128 *Streptomyces*), `15.58x` parallel `makeblastdb` speedup, and `61.5%–69.9%` lower Peak RSS after zero-retention streaming — see [`03_docs/BENCHMARKS.md`](03_docs/BENCHMARKS.md) for all full tables, per-genus metrics, and figure scripts.
 
+![GGDC 3.0 Empirical Validation across n = 56 calibration and n = 35 external holdout pairs](03_docs/figures/ggdc_validation_figure.png)
+
 ## Repository Layout
 
 | Path | Contents |
@@ -80,10 +82,10 @@ A formal manuscript and DOI are in preparation. In the meantime, please cite thi
 ```bibtex
 @software{dddh_tool,
   title   = {dDDH: Local GBDP Formula 2 (d4)-based digital DNA-DNA hybridization estimator},
-  author  = {TODO: Add author list},
+  author  = {Madureira Trufen, Carlos Eduardo and Bezd{\'i}{\v{c}}ek Kr{\'a}lov{\'a}, Stanislava},
   year    = {2026},
   version = {0.1.0},
   url     = {https://github.com/kadutrufen/dDDH},
-  doi     = {TODO: Add DOI upon release}
+  note    = {Zenodo archive DOI will be added upon v0.1.0 release}
 }
 ```

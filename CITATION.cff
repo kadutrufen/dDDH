@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+title: "dDDH: Local GBDP Formula 2 (d4)-based digital DNA-DNA hybridization estimator"
+message: "If you use dDDH in your research, please cite this software alongside the foundational GBDP/GGDC publications."
+type: software
+version: "0.1.0"
+license: MIT
+repository-code: "https://github.com/kadutrufen/dDDH"
+url: "https://github.com/kadutrufen/dDDH"
+abstract: >-
+  Pure-std Rust whole-genome Genome BLAST Distance Phylogeny (GBDP) engine and
+  Nextflow orchestration toolkit computing Formula 1 (d0), Formula 2 (d4), and
+  Formula 3 (d6) intergenomic distances and GGDC 3.0-calibrated digital DNA-DNA
+  hybridization (dDDH%) estimates with Model C.I. envelopes, HSP bootstrapping,
+  and 2D skani (ANI, AF) prefiltering with zero R runtime dependencies.
+authors:
+  - family-names: "Madureira Trufen"
+    given-names: "Carlos Eduardo"
+    orcid: "https://orcid.org/0000-0003-1216-0418"
+    affiliation: "Department of Molecular Pharmacy, Faculty of Pharmacy, Masaryk University, Brno, Czech Republic"
+  - family-names: "Bezdíček Králová"
+    given-names: "Stanislava"
+    orcid: "https://orcid.org/0000-0003-3384-5328"
+    affiliation: "Department of Molecular Pharmacy, Faculty of Pharmacy, Masaryk University, Brno, Czech Republic"
+keywords:
+  - bioinformatics
+  - comparative-genomics
+  - bacterial-taxonomy
+  - dddh
+  - gbdp
+  - rust
+  - nextflow
