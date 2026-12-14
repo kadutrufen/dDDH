@@ -1,6 +1,7 @@
 # `dDDH` — Local GBDP Formula 2 ($d_4$) dDDH Estimator
 
 [![CI](https://github.com/kadutrufen/dDDH/actions/workflows/ci.yml/badge.svg)](https://github.com/kadutrufen/dDDH/actions/workflows/ci.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25193380.svg)](https://doi.org/10.5281/zenodo.25193380)
 
 `dDDH` computes whole-genome Genome BLAST Distance Phylogeny (GBDP) distances ($d_0$, $d_4$, $d_6$) and GGDC 3.0-calibrated digital DNA–DNA hybridization (dDDH%) estimates locally from bacterial assemblies without shredding genomes into ANIb windows. A pure-`std` Rust engine (`dddh-core`) handles streaming FASTA QC, reciprocal alignment trimming, bootstrapping, and native calibration with zero R runtime dependencies (requiring only `blast >=2.12` and `skani >=0.3`).
 
@@ -77,15 +78,16 @@ Use `-profile pbs_metacentrum` on PBS Pro clusters to enable per-node `$SCRATCHD
 
 Released under the [MIT License](LICENSE).
 
-A formal manuscript and DOI are in preparation. In the meantime, please cite this software together with the foundational GBDP/GGDC publications (Henz et al. 2005; Auch et al. 2010a, 2010b; Meier-Kolthoff et al. 2013, 2022):
+A formal manuscript is in preparation. In the meantime, please cite the archived software release (`10.5281/zenodo.25193380`) together with the foundational GBDP/GGDC publications (Henz et al. 2005; Auch et al. 2010a, 2010b; Meier-Kolthoff et al. 2013, 2022):
 
 ```bibtex
 @software{dddh_tool,
-  title   = {dDDH: Local GBDP Formula 2 (d4)-based digital DNA-DNA hybridization estimator},
-  author  = {Madureira Trufen, Carlos Eduardo and Bezd{\'i}{\v{c}}ek Kr{\'a}lov{\'a}, Stanislava},
-  year    = {2026},
-  version = {0.1.0},
-  url     = {https://github.com/kadutrufen/dDDH},
-  note    = {Zenodo archive DOI will be added upon v0.1.0 release}
+  title     = {dDDH: Local GBDP Formula 2 (d4)-based digital DNA-DNA hybridization estimator},
+  author    = {Madureira Trufen, Carlos Eduardo and Bezd{\'i}{\v{c}}ek Kr{\'a}lov{\'a}, Stanislava},
+  year      = {2026},
+  version   = {0.1.0},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25193380},
+  url       = {https://doi.org/10.5281/zenodo.25193380}
 }
 ```

@@ -262,7 +262,7 @@ Prokaryotic genome projects routinely generate dozens to hundreds of draft assem
 
 # Data Summary
 
-- **Source code and documentation:** `https://github.com/kadutrufen/dDDH` (MIT License, release candidate v0.1.0; archival Zenodo DOI to be minted upon `v0.1.0` tag release).
+- **Source code and documentation:** `https://github.com/kadutrufen/dDDH` (MIT License, v0.1.0; archived on Zenodo at DOI `10.5281/zenodo.25193380`).
 - **Bioconda packaging:** Self-contained zero-R recipe (`meta.yaml` and `build.sh` under `05_admin/bioconda/`), verified continuously via GitHub Actions CI.
 - **Tracked calibration and external holdout datasets (`01_data/ggdc_benchmark/`):**
   - Calibration panel ($n = 56$) manifest and official GGDC 3.0 ground truth: `milestone2_n56_manifest.tsv` and `milestone2_n56_ggdc_filled.tsv`.

@@ -282,6 +282,6 @@ Supported by institutional research infrastructure at the Department of Molecula
 
 # Data availability
 
-Source code, embedded calibration parameters (`02_scripts/core_rust/assets/ggdc3_calibrated_n56.json`), pre-registered $n = 56$ and $n = 35$ GGDC 3.0 benchmark manifests (`01_data/ggdc_benchmark/`), Nextflow profiles, and reproducible figure and manuscript scripts are openly available at `https://github.com/kadutrufen/dDDH` (MIT License; Zenodo DOI to be minted upon `v0.1.0` release).
+Source code, embedded calibration parameters (`02_scripts/core_rust/assets/ggdc3_calibrated_n56.json`), pre-registered $n = 56$ and $n = 35$ GGDC 3.0 benchmark manifests (`01_data/ggdc_benchmark/`), Nextflow profiles, and reproducible figure and manuscript scripts are openly available at `https://github.com/kadutrufen/dDDH` (MIT License; archived on Zenodo at DOI `10.5281/zenodo.25193380`).
 
 # References

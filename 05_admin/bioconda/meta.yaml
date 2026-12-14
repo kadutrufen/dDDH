@@ -7,7 +7,7 @@ package:
 
 source:
   url: https://github.com/kadutrufen/dDDH/archive/refs/tags/v{{ version }}.tar.gz
-  sha256: TODO_FILL_SHA256_AFTER_TAG_V0_1_0
+  sha256: 4b87d382752bc95cb4148845f05900afacdf1d1d49a8f017697d9381845516c0
 
 build:
   number: 0
