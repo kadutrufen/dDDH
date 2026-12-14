@@ -91,6 +91,7 @@ def check_recipe(recipe_path_string):
         ("build", r"(?m)^\s{2}number:\s*[0-9]+\s*$", "build.number must be an integer"),
         ("build", r"run_exports:", "build.run_exports is required by Bioconda"),
         ("build", r"pin_subpackage\(\s*name\s*,\s*max_pin=['\"]x\.x['\"]\s*\)", "build.run_exports must pin subpackage to max_pin='x.x'"),
+        ("requirements", r"stdlib\(\s*['\"]c['\"]\s*\)", "requirements.build must declare stdlib('c')"),
         ("requirements", r"compiler\(\s*['\"]rust['\"]\s*\)", "requirements.build must declare compiler('rust')"),
         ("requirements", r"compiler\(\s*['\"]c['\"]\s*\)", "requirements.build must declare compiler('c')"),
         ("requirements", r"(?m)^\s{4}-\s*blast\s*>=2\.12\s*$", "requirements.run must declare blast >=2.12"),
