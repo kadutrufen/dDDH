@@ -181,6 +181,42 @@ render_manuscript_formats <- function(rmd_path, output_dir, output_stem, interme
   rendered_paths
 }
 
+render_supplementary_formats <- function(rmd_path, output_dir, output_stem, intermediates_root) {
+  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  format_specs <- list(
+    list(format_name = "pdf_document", extension = "pdf"),
+    list(format_name = "word_document", extension = "docx")
+  )
+  rendered_paths <- character(0)
+
+  for (format_entry in format_specs) {
+    format_name <- format_entry$format_name
+    output_filename <- paste0(output_stem, ".", format_entry$extension)
+    output_full_path <- file.path(output_dir, output_filename)
+    stage_intermediates <- file.path(intermediates_root, paste0(output_stem, "_", format_entry$extension))
+    dir.create(stage_intermediates, recursive = TRUE, showWarnings = FALSE)
+
+    cat(sprintf("[render_manuscripts.R] Rendering %s -> %s ...\n", basename(rmd_path), output_full_path))
+    rmarkdown::render(
+      input = rmd_path,
+      output_format = format_name,
+      output_file = output_filename,
+      output_dir = output_dir,
+      intermediates_dir = stage_intermediates,
+      knit_root_dir = dirname(rmd_path),
+      envir = new.env(parent = globalenv()),
+      quiet = TRUE
+    )
+    unlink(stage_intermediates, recursive = TRUE, force = TRUE)
+
+    if (!file.exists(output_full_path) || file.info(output_full_path)$size <= 0) {
+      stop("Failed to generate non-empty supplementary output: ", output_full_path)
+    }
+    rendered_paths[format_entry$extension] <- output_full_path
+  }
+  rendered_paths
+}
+
 repo_root <- resolve_repository_root()
 manuscripts_source_dir <- file.path(repo_root, "03_docs/manuscripts")
 manuscripts_output_dir <- file.path(repo_root, "04_results/manuscripts")
@@ -235,5 +271,22 @@ for (target_entry in manuscript_targets) {
   }
 }
 
+supp_rmd_path <- file.path(manuscripts_source_dir, "microbial_genomics/supplementary_information.Rmd")
+if (file.exists(supp_rmd_path)) {
+  cat("\n=== RENDERING SUPPLEMENTARY INFORMATION ===\n")
+  supp_files <- render_supplementary_formats(
+    rmd_path = supp_rmd_path,
+    output_dir = file.path(manuscripts_output_dir, "microbial_genomics"),
+    output_stem = "supplementary_information",
+    intermediates_root = intermediates_root
+  )
+  supp_pages <- extract_pdf_page_count(supp_files["pdf"])
+  cat(sprintf(
+    "\n[Microbial Genomics Supplementary Information]\n  PDF : %s (%.1f KB, %d pages)\n  DOCX: %s (%.1f KB)\n",
+    supp_files["pdf"], file.info(supp_files["pdf"])$size / 1024, supp_pages,
+    supp_files["docx"], file.info(supp_files["docx"])$size / 1024
+  ))
+}
+
 unlink(intermediates_root, recursive = TRUE, force = TRUE)
-cat(sprintf("\n[render_manuscripts.R] SUCCESS: All 6 manuscript files rendered cleanly (%d verified DOIs).\n", verified_doi_count))
+cat(sprintf("\n[render_manuscripts.R] SUCCESS: All manuscript and supplementary files rendered cleanly (%d verified DOIs).\n", verified_doi_count))

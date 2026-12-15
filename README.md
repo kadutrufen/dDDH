@@ -1,9 +1,9 @@
 # `dDDH` — Local GBDP Formula 2 ($d_4$) dDDH Estimator
 
 [![CI](https://github.com/kadutrufen/dDDH/actions/workflows/ci.yml/badge.svg)](https://github.com/kadutrufen/dDDH/actions/workflows/ci.yml)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25193380.svg)](https://doi.org/10.5281/zenodo.25193380)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25193381.svg)](https://doi.org/10.5281/zenodo.25193381)
 
-`dDDH` computes whole-genome Genome BLAST Distance Phylogeny (GBDP) distances ($d_0$, $d_4$, $d_6$) and GGDC 3.0-calibrated digital DNA–DNA hybridization (dDDH%) estimates locally from bacterial assemblies without shredding genomes into ANIb windows. A pure-`std` Rust engine (`dddh-core`) handles streaming FASTA QC, reciprocal alignment trimming, bootstrapping, and native calibration with zero R runtime dependencies (requiring only `blast >=2.12` and `skani >=0.3`).
+`dddh` (repository `dDDH`) computes whole-genome Genome BLAST Distance Phylogeny (GBDP) distances ($d_0$, $d_4$, $d_6$) and GGDC 3.0-calibrated digital DNA–DNA hybridization (dDDH%) estimates locally from bacterial assemblies without shredding genomes into ANIb windows. A standard-library-only Rust core (`dddh-core`, zero third-party Cargo crates) handles streaming FASTA QC, reciprocal alignment trimming, bootstrapping, and native calibration requiring only `blast >=2.12` and `skani >=0.3` at runtime (zero R runtime dependency).
 
 ## Quickstart
 
@@ -58,9 +58,9 @@ Use `-profile pbs_metacentrum` on PBS Pro clusters to enable per-node `$SCRATCHD
 
 ## Validation Summary
 
-- **Calibration (`n = 56` real GGDC 3.0 pairs, `25.4%–99.4%` F2 dDDH):** $d_4$ Pearson $r = 0.999992$ ($\text{MAE} = 0.000355$), Formula 2 LOO-CV dDDH $\text{MAE} = 0.0596\%$ (95% LoA `[-0.1656%, +0.1658%]`), and `100.0%` (`56/56`) concordance at both 70% species and 79% subspecies cutoffs.
-- **External holdout (`n = 35` unseen pairs, 4 genera, zero refitting):** $d_4$ $r = 0.999989$ ($\text{MAE} = 0.000485$), Formula 2 dDDH $\text{MAE} = 0.0628\text{ pp}$ (`0.0535 pp` across `n = 11` in `[60%, 80%]`), `100.0%` (`35/35`) Model C.I. coverage, and `100.0%` (`35/35`) concordance at 70% and 79%.
-- **Scaling & memory (`N = 2..128`, 18 workers):** Up to `7.55x` faster with `skani` prefiltering (`162.1 s` for 128 *Microbacterium*; `1,437.5 s` for 128 *Streptomyces*), `15.58x` parallel `makeblastdb` speedup, and `61.5%–69.9%` lower Peak RSS after zero-retention streaming — see [`03_docs/BENCHMARKS.md`](03_docs/BENCHMARKS.md) for all full tables, per-genus metrics, and figure scripts.
+- **Calibration (`n = 56` real GGDC 3.0 pairs, `25.4%–99.4%` F2 dDDH):** $d_4$ Pearson $r = 0.999992$ ($\text{MAE} = 0.000355$), Formula 2 LOO-CV dDDH $\text{MAE} = 0.0596\text{ pp}$ (grouped leave-one-hub-out CV `0.0631 pp`; 95% LoA `[-0.1656, +0.1658] pp`), and `100.0%` (`56/56`, 95% Clopper–Pearson CI `93.62%–100%`) concordance at both 70% species and 79% subspecies cutoffs.
+- **External holdout (`n = 35` pre-specified unseen pairs, frozen at commit `befb564`, 4 genera, zero refitting):** $d_4$ $r = 0.999989$ ($\text{MAE} = 0.000485$), Formula 2 dDDH $\text{MAE} = 0.0628\text{ pp}$ (`0.0535 pp` across `n = 11` in `[60%, 80%]`), GGDC-calibrated Model C.I. bound MAE `0.1331 / 0.2106 pp` (all `35/35` GGDC points within bounds), and `100.0%` (`35/35`, 95% CI `90.00%–100%`) concordance at 70% and 79% — outperforming calibrated 1,020-bp shredded ANIb (`0.5228 pp` MAE, `20.3x` slower) and `skani` ANI (`1.3340 pp` MAE).
+- **Scaling & memory (`N = 2..128`, 18 workers):** Up to `7.55x` faster baseline (`7.86x` post-streaming) with `skani` prefiltering (`162.1 s` baseline / `155.6 s` streaming for 128 *Microbacterium* at `8.23%` pass rate; `1,437.5 s` / `1,451.8 s` for 128 *Streptomyces* at `17.96%` pass rate), `15.57x` parallel `makeblastdb` speedup (`7,943 -> 510 ms`), and `61.5%–69.9%` lower single-process Peak RSS after zero-retention streaming — see [`03_docs/BENCHMARKS.md`](03_docs/BENCHMARKS.md) for all full tables, whole-process-tree RSS, 4/8-core laptop benchmarks, and in-silico stress tests.
 
 ![GGDC 3.0 Empirical Validation across n = 56 calibration and n = 35 external holdout pairs](03_docs/figures/ggdc_validation_figure.png)
 
@@ -78,7 +78,7 @@ Use `-profile pbs_metacentrum` on PBS Pro clusters to enable per-node `$SCRATCHD
 
 Released under the [MIT License](LICENSE).
 
-A formal manuscript is in preparation. In the meantime, please cite the archived software release (`10.5281/zenodo.25193380`) together with the foundational GBDP/GGDC publications (Henz et al. 2005; Auch et al. 2010a, 2010b; Meier-Kolthoff et al. 2013, 2022):
+A formal manuscript is in preparation. In the meantime, please cite the frozen `v0.1.0` software archive (Version DOI `10.5281/zenodo.25193381`; Concept DOI for all versions `10.5281/zenodo.25193380`) together with the foundational GBDP/GGDC publications (Henz et al. 2005; Auch et al. 2010a, 2010b; Meier-Kolthoff et al. 2013, 2022):
 
 ```bibtex
 @software{dddh_tool,
@@ -87,7 +87,7 @@ A formal manuscript is in preparation. In the meantime, please cite the archived
   year      = {2026},
   version   = {0.1.0},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.25193380},
-  url       = {https://doi.org/10.5281/zenodo.25193380}
+  doi       = {10.5281/zenodo.25193381},
+  url       = {https://doi.org/10.5281/zenodo.25193381}
 }
 ```

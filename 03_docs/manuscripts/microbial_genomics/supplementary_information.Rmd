@@ -1,0 +1,619 @@
+---
+title: "Supplementary Information — dddh: a GGDC 3.0-calibrated GBDP Formula 2 framework for scalable bacterial genome comparisons"
+author:
+  - "Carlos Eduardo Madureira Trufen$^{1,*}$ (ORCID: 0000-0003-1216-0418)"
+  - "Stanislava Bezdíček Králová$^{1}$ (ORCID: 0000-0003-3384-5328)"
+date: "$^{1}$Department of Molecular Pharmacy, Faculty of Pharmacy, Masaryk University, Brno, Czech Republic | Software v0.1.0: https://github.com/kadutrufen/dDDH (Version DOI: 10.5281/zenodo.25193381; Concept DOI: 10.5281/zenodo.25193380)"
+output:
+  pdf_document:
+    latex_engine: pdflatex
+    number_sections: false
+    toc: true
+    toc_depth: 2
+    keep_tex: false
+  word_document:
+    reference_docx: null
+geometry: margin=0.65in
+fontsize: 9pt
+header-includes:
+  - \usepackage[T1]{fontenc}
+  - \usepackage[utf8]{inputenc}
+  - \DeclareUnicodeCharacter{2264}{\ensuremath{\le}}
+  - \DeclareUnicodeCharacter{2265}{\ensuremath{\ge}}
+  - \usepackage{booktabs}
+  - \usepackage{longtable}
+  - \usepackage{array}
+  - \usepackage{float}
+  - \usepackage[section]{placeins}
+  - \usepackage{pdflscape}
+  - \usepackage{microtype}
+  - \renewcommand{\thefigure}{S\arabic{figure}}
+  - \renewcommand{\thetable}{S\arabic{table}}
+---
+
+```{r setup_supp, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = if (knitr::is_latex_output()) "center" else "default",
+  fig.pos = "H"
+)
+
+suppressPackageStartupMessages({
+  library(data.table)
+  library(jsonlite)
+  library(knitr)
+  library(kableExtra)
+})
+
+resolve_repository_root <- function() {
+  candidate_dirs <- c(
+    normalizePath("../../..", mustWork = FALSE),
+    normalizePath(".", mustWork = FALSE)
+  )
+  for (candidate_dir in candidate_dirs) {
+    if (file.exists(file.path(candidate_dir, "CITATION.cff")) &&
+        file.exists(file.path(candidate_dir, "01_data/ggdc_benchmark/milestone2_n56_ggdc_filled.tsv"))) {
+      return(candidate_dir)
+    }
+  }
+  stop("Unable to locate dDDH repository root from: ", getwd())
+}
+
+format_supp_table <- function(input_table, caption_text = NULL, align_spec = NULL, latex_font_size = 7.2, use_longtable = FALSE) {
+  if (knitr::is_latex_output()) {
+    if (use_longtable) {
+      kable_output <- knitr::kable(
+        input_table,
+        format = "latex",
+        booktabs = TRUE,
+        longtable = TRUE,
+        caption = caption_text,
+        align = align_spec,
+        escape = TRUE
+      )
+      kableExtra::kable_styling(
+        kable_output,
+        latex_options = c("repeat_header"),
+        font_size = latex_font_size
+      )
+    } else {
+      kable_output <- knitr::kable(
+        input_table,
+        format = "latex",
+        booktabs = TRUE,
+        caption = caption_text,
+        align = align_spec,
+        escape = TRUE
+      )
+      kableExtra::kable_styling(
+        kable_output,
+        latex_options = c("hold_position", "scale_down"),
+        font_size = latex_font_size
+      )
+    }
+  } else {
+    knitr::kable(
+      input_table,
+      format = "pipe",
+      caption = caption_text,
+      align = align_spec
+    )
+  }
+}
+
+build_canonical_pair_key <- function(left_path, right_path) {
+  left_stem <- sub("\\.(fasta|fna|fa|fas)(\\.gz)?$", "", basename(as.character(left_path)))
+  right_stem <- sub("\\.(fasta|fna|fa|fas)(\\.gz)?$", "", basename(as.character(right_path)))
+  ifelse(left_stem <= right_stem, paste0(left_stem, "||", right_stem), paste0(right_stem, "||", left_stem))
+}
+
+classify_n56_genus <- function(query_stem, reference_stem, source_hub_label) {
+  if (source_hub_label %in% c("hub_01", "hub_02", "hub_04")) return("Streptomyces")
+  if (source_hub_label == "hub_03") return("Pseudomonas")
+  combined_label <- paste(query_stem, reference_stem)
+  if (grepl("980279965|053470465", combined_label)) return("Rhodococcus")
+  if (grepl("053579895|053579915", combined_label)) return("Burkholderiaceae")
+  if (grepl("023333585|023333595", combined_label)) return("Argonema")
+  if (grepl("053580075|053580095|053580035", combined_label)) return("Rhodoglobus")
+  if (grepl("048822855|053579795|055179735", combined_label)) return("Pseudomonas")
+  if (grepl("003243975|003244105", combined_label)) return("Cross-genus MAG")
+  "Other"
+}
+
+shorten_genome_id <- function(raw_name) {
+  cleaned <- sub("\\.(fasta|fna|fa|fas)(\\.gz)?$", "", basename(as.character(raw_name)))
+  cleaned <- sub("_ASM[0-9]+v[0-9]+_genomic$", "", cleaned)
+  cleaned <- sub("_CTOTU[0-9]+_genomic$", "", cleaned)
+  cleaned <- sub("_ALK-5_genomic$", "", cleaned)
+  cleaned <- sub("_JMF-[0-9A-Za-z-]+$", "", cleaned)
+  cleaned <- sub("_barcode[0-9]+_assembly$", "", cleaned)
+  cleaned <- sub("_merged_assembly$", "", cleaned)
+  cleaned <- sub("_assembly$", "", cleaned)
+  cleaned <- sub("\\.contigs$", "", cleaned)
+  cleaned
+}
+
+repo_root <- resolve_repository_root()
+build_repo_path <- function(relative_path) file.path(repo_root, relative_path)
+
+# Load core benchmark tables
+n56_manifest <- fread(build_repo_path("01_data/ggdc_benchmark/milestone2_n56_manifest.tsv"))
+n56_ggdc <- fread(build_repo_path("01_data/ggdc_benchmark/milestone2_n56_ggdc_filled.tsv"))
+n56_local <- fread(build_repo_path("04_results/ggdc_n56_validation/w38_btop_query_only_aln_len_dust_no_calibrated.tsv"))
+holdout_manifest <- fread(build_repo_path("01_data/ggdc_benchmark/holdout_external_manifest.tsv"))
+holdout_comp <- fread(build_repo_path("04_results/ggdc_holdout_evaluation/holdout_pair_comparison.tsv"))
+
+# Load V3 experiment artifacts
+exp_a_comp <- fread(build_repo_path("04_results/v3_experiments/experiment_a/panel_composition_summary.tsv"))
+exp_a_forms <- fread(build_repo_path("04_results/v3_experiments/experiment_a/functional_form_comparison.tsv"))
+exp_a_stab <- fread(build_repo_path("04_results/v3_experiments/experiment_a/coefficient_stability.tsv"))
+exp_a_hubs <- fread(build_repo_path("04_results/v3_experiments/experiment_a/holdout_per_hub_breakdown.tsv"))
+exp_a_cis <- fread(build_repo_path("04_results/v3_experiments/experiment_a/exact_proportion_cis.tsv"))
+exp_a_boot <- fread(build_repo_path("04_results/v3_experiments/experiment_a/bootstrap_vs_model_ci_comparison.tsv"))
+
+exp_b_summary <- fromJSON(build_repo_path("04_results/v3_experiments/experiment_b/experiment_b_summary.json"))
+exp_b_ablation <- fread(build_repo_path("04_results/v3_experiments/experiment_b/full_9_profile_ablation.tsv"))
+exp_b_baselines <- fread(build_repo_path("04_results/v3_experiments/experiment_b/ogri_baseline_comparison_summary.tsv"))
+exp_b_clean <- fread(build_repo_path("04_results/v3_experiments/experiment_b/ogri_baseline_clean_n55_fit.tsv"))
+exp_b_thresh <- fread(build_repo_path("04_results/v3_experiments/experiment_b/ani_threshold_vs_dddh70_audit.tsv"))
+
+exp_c_summary <- fread(build_repo_path("04_results/v3_experiments/experiment_c/insilico_stress_summary_by_perturbation.tsv"))
+exp_c_mobile <- fread(build_repo_path("04_results/v3_experiments/experiment_c/mobile_element_guardrail_results.tsv"))
+
+exp_d_grid <- fread(build_repo_path("04_results/v3_experiments/experiment_d/prefilter_2d_sensitivity_grid.tsv"))
+exp_d_qc <- fread(build_repo_path("04_results/v3_experiments/experiment_d/qc_flag_threshold_audit.tsv"))
+exp_d_fastme <- fread(build_repo_path("04_results/v3_experiments/experiment_d/streptomyces_fastme_diagnostics.tsv"))
+exp_d_linkage <- fread(build_repo_path("04_results/v3_experiments/experiment_d/streptomyces_clustering_linkage_audit.tsv"))
+
+scaling_28 <- fread(build_repo_path("04_results/benchmarks/genome_scaling_2_to_128.tsv"))
+exp_e_rss_path <- build_repo_path("04_results/v3_experiments/experiment_e/process_tree_rss_and_laptop.tsv")
+exp_e_rss <- if (file.exists(exp_e_rss_path)) fread(exp_e_rss_path) else NULL
+
+fig_s1_path <- build_repo_path("03_docs/figures/v3_robustness_and_baselines_figure.png")
+
+# Construct unified Table S1 (all 91 validated pairs)
+n56_manifest[, pair_key := build_canonical_pair_key(fasta_a, fasta_b)]
+n56_ggdc[, pair_key := build_canonical_pair_key(query_fasta, ref_fasta)]
+n56_local[, pair_key := build_canonical_pair_key(query_label, ref_label)]
+holdout_manifest[, pair_key := build_canonical_pair_key(fasta_a, fasta_b)]
+
+n56_full <- merge(n56_ggdc, n56_manifest[, .(pair_key, source_hub)], by = "pair_key")
+n56_full <- merge(
+  n56_full,
+  n56_local[, .(pair_key, query_label, ref_label, gc_query, gc_ref, d0, d4, d6, mean_cov, skani_ani, skani_af_query, skani_af_ref, dddh_f1_pct, dddh_f2_pct, dddh_f2_ci_low, dddh_f2_ci_high, prob_dddh_ge_70_f2, dddh_f3_pct, qc_flags)],
+  by = "pair_key"
+)
+n56_full[, genus_label := mapply(classify_n56_genus, query_label, ref_label, source_hub)]
+
+holdout_full <- merge(holdout_comp, holdout_manifest[, .(pair_key, hub_id, genus_hint)], by = "pair_key")
+
+table_s1_full <- rbindlist(list(
+  n56_full[, .(
+    panel = "Calib",
+    hub = source_hub,
+    genus = genus_label,
+    genome_a = shorten_genome_id(query_label),
+    genome_b = shorten_genome_id(ref_label),
+    mean_gc = round(0.5 * (gc_query + gc_ref), 1),
+    ggdc_d4 = round(ggdc_d4, 4),
+    local_d4 = round(d4, 4),
+    ggdc_f2 = round(ggdc_dddh_f2, 1),
+    local_f2 = round(dddh_f2_pct, 2),
+    f2_err_pp = round(dddh_f2_pct - ggdc_dddh_f2, 2),
+    ggdc_ci = sprintf("%.1f-%.1f", ggdc_ci_low_f2, ggdc_ci_high_f2),
+    local_ci = sprintf("%.1f-%.1f", dddh_f2_ci_low, dddh_f2_ci_high),
+    ggdc_p70 = round(ggdc_prob70_f2, 1),
+    local_p70 = round(prob_dddh_ge_70_f2, 1),
+    skani_ani = round(skani_ani, 2),
+    min_af = round(pmin(skani_af_query, skani_af_ref), 1)
+  )],
+  holdout_full[, .(
+    panel = "Holdout",
+    hub = hub_id,
+    genus = genus_hint,
+    genome_a = shorten_genome_id(query_label),
+    genome_b = shorten_genome_id(ref_label),
+    mean_gc = round(0.5 * (gc_query + gc_ref), 1),
+    ggdc_d4 = round(ggdc_d4, 4),
+    local_d4 = round(d4, 4),
+    ggdc_f2 = round(ggdc_dddh_f2, 1),
+    local_f2 = round(dddh_f2_pct, 2),
+    f2_err_pp = round(dddh_f2_pct - ggdc_dddh_f2, 2),
+    ggdc_ci = sprintf("%.1f-%.1f", ggdc_ci_low_f2, ggdc_ci_high_f2),
+    local_ci = sprintf("%.1f-%.1f", dddh_f2_ci_low, dddh_f2_ci_high),
+    ggdc_p70 = round(ggdc_prob70_f2, 1),
+    local_p70 = round(prob_dddh_ge_70_f2, 1),
+    skani_ani = round(skani_ani, 2),
+    min_af = round(pmin(skani_af_query, skani_af_ref), 1)
+  )]
+))
+setorder(table_s1_full, panel, -ggdc_f2, genus)
+
+# Export machine-readable TSV archive alongside rendered Supplementary PDF/DOCX
+tsv_archive_dir <- build_repo_path("04_results/manuscripts/microbial_genomics/supplementary_tables")
+dir.create(tsv_archive_dir, recursive = TRUE, showWarnings = FALSE)
+fwrite(table_s1_full, file.path(tsv_archive_dir, "Table_S1_91_pair_validation_dataset.tsv"), sep = "\t")
+fwrite(exp_b_ablation, file.path(tsv_archive_dir, "Table_S2_9_profile_ablation.tsv"), sep = "\t")
+fwrite(exp_a_forms, file.path(tsv_archive_dir, "Table_S3a_calibration_functional_forms.tsv"), sep = "\t")
+fwrite(exp_a_stab, file.path(tsv_archive_dir, "Table_S3b_coefficient_stability.tsv"), sep = "\t")
+fwrite(exp_a_hubs, file.path(tsv_archive_dir, "Table_S3c_per_hub_holdout.tsv"), sep = "\t")
+fwrite(exp_a_cis, file.path(tsv_archive_dir, "Table_S3d_exact_proportion_cis.tsv"), sep = "\t")
+fwrite(exp_b_clean, file.path(tsv_archive_dir, "Table_S4a_ogri_baselines_clean_n55.tsv"), sep = "\t")
+fwrite(exp_c_summary, file.path(tsv_archive_dir, "Table_S4b_insilico_stress_summary.tsv"), sep = "\t")
+fwrite(exp_c_mobile, file.path(tsv_archive_dir, "Table_S4c_mobile_element_guardrail.tsv"), sep = "\t")
+fwrite(scaling_28, file.path(tsv_archive_dir, "Table_S5a_scaling_28_points.tsv"), sep = "\t")
+if (!is.null(exp_e_rss)) fwrite(exp_e_rss, file.path(tsv_archive_dir, "Table_S5b_process_tree_rss_and_laptop.tsv"), sep = "\t")
+fwrite(exp_d_grid, file.path(tsv_archive_dir, "Table_S5c_prefilter_2d_grid_91_and_895.tsv"), sep = "\t")
+fwrite(exp_d_fastme, file.path(tsv_archive_dir, "Table_S5d_streptomyces_fastme_diagnostics.tsv"), sep = "\t")
+```
+
+# Section S1 — Overview and Pinned Software Provenance
+
+This Supplementary Information compiles pinned software provenance (`Table S1`), `Supplementary Figure S1`, the nine-profile alignment and four-mode HSP overlap trimming ablation (`Table S2`), statistical calibration and grouped cross-validation audits (`Tables S3--S8`), head-to-head OGRI baselines and in-silico draft-quality stress tests (`Tables S9--S12`), full 28-point scaling, whole-process-tree memory, 4-/8-core laptop profiles, 2D `(ANI, AF)` prefilter sensitivity, and FastME masking diagnostics (`Tables S13--S16`), and the complete 91-pair validation dataset (`Table S17`). Machine-readable TSV copies of all tables are exported under `04_results/manuscripts/microbial_genomics/supplementary_tables/`.
+
+```{r provenance_table}
+prov_table <- data.table(
+  Component = c(
+    "dddh / dddh-core",
+    "Rust toolchain (rustc / cargo)",
+    "NCBI BLAST+ (blastn / makeblastdb)",
+    "skani",
+    "MUMmer4 (nucmer)",
+    "Nextflow DSL2",
+    "R runtime & packages (conda env)",
+    "Pre-registration Git commit (frozen holdout)",
+    "Zenodo archive (Version v0.1.0 / Concept)"
+  ),
+  Pinned_Version_or_Identifier = c(
+    "0.1.0 (pure-std Rust core, zero external Cargo crates)",
+    "1.97.1 (release profile, RUSTFLAGS='-D warnings')",
+    "2.16.0+ (-task blastn -word_size 38 -dust no -soft_masking false -evalue 10)",
+    "0.3.2 (triangle mode, 2D ANI + minimum aligned fraction)",
+    "4.0.1 (--maxmatch experimental aligner backend)",
+    "26.10.7 build 15252 (local, slurm, pbs_metacentrum profiles)",
+    "R 4.5.3; ape 5.8.1 (fastme.bal), data.table 1.18.6.1, ggplot2 4.0.5",
+    "befb564 (2026-12-10 15:07:30 +0100; 14-16 min prior to GGDC 3.0 submission)",
+    "10.5281/zenodo.25193381 (v0.1.0) / 10.5281/zenodo.25193380 (all versions)"
+  )
+)
+setnames(prov_table, c("Component", "Pinned Version / Provenance"))
+format_supp_table(prov_table, caption_text = "Software environment, toolchain versions, and pre-registration provenance for dddh v0.1.0.", align_spec = c("l", "l"), latex_font_size = 7.6)
+```
+
+```{=latex}
+\FloatBarrier
+```
+
+# Supplementary Figure S1 — OGRI Baseline Comparison and In-Silico Stress Tests
+
+```{r fig_s1_robustness, out.width="98%", fig.cap="Head-to-head OGRI baseline accuracy and in-silico draft-quality robustness. (A) Zero-refit n = 35 external holdout and n = 11 species-boundary (60-80%) Formula 2 dDDH MAE comparing dddh against 1,020-bp shredded ANIb and skani ANI (log-divergence GLMs trained on n = 55 reliable calibration pairs), with 91-pair wall-clock runtimes (18 workers). (B) Mean absolute dDDH drift across 48 perturbed congeneric runs (six real pairs spanning four genera subjected to contig fragmentation, 10-40% base deletion, and 5-15% foreign bacterial DNA contamination) contrasting Formula 2 (d4) against Formula 1 (d0) and Formula 3 (d6). (C) Shared 50 kb identical plasmid spike-in on two unrelated cross-phylum pairs showing unguarded Formula 2 inflation (70.8-100.0%) versus complete interception by 2D skani prefiltering (ANI >= 80%, AF >= 5%)."}
+knitr::include_graphics(fig_s1_path, rel_path = FALSE)
+```
+
+```{=latex}
+\FloatBarrier
+```
+
+# Section S2 — Nine-Profile Alignment and Four-Mode HSP Overlap Trimming Ablation (`n = 56`)
+
+```{r table_s2_ablation}
+profile_names_clean <- c(
+  w38_btop_query_only_aln_len_dust_no = "BLAST+ w=38, query-only BTOP, aligned len, no DUST (default)",
+  w38_btop_exact_aln_len_dust_soft = "BLAST+ w=38, dual BTOP, aligned len, soft DUST",
+  w38_btop_exact_aln_len_dust_no = "BLAST+ w=38, dual BTOP, aligned len, no DUST",
+  w38_greedy_drop_aln_len_dust_no = "BLAST+ w=38, greedy-drop (no trim), aligned len, no DUST",
+  w46_btop_exact_aln_len_dust_no = "BLAST+ w=46, dual BTOP, aligned len, no DUST",
+  w28_btop_exact_aln_len_dust_no = "BLAST+ w=28, dual BTOP, aligned len, no DUST",
+  w38_btop_query_only_mean_dust_soft = "BLAST+ w=38, query-only BTOP, mean span, soft DUST",
+  w38_btop_exact_mean_dust_no = "BLAST+ w=38, dual BTOP, mean span, no DUST",
+  engine_nucmer = "MUMmer4 nucmer (maxmatch), proportional intervals"
+)
+s2_disp <- exp_b_ablation[, .(
+  Profile = ifelse(profile_name %in% names(profile_names_clean), profile_names_clean[profile_name], profile_name),
+  d4_r = sprintf("%.6f", d4_pearson_r),
+  d4_MAE = sprintf("%.6f", d4_mae),
+  d4_Max = sprintf("%.6f", d4_max_abs_err),
+  d0_MAE = sprintf("%.6f", d0_mae),
+  d6_MAE = sprintf("%.6f", d6_mae),
+  LOO_F2 = sprintf("%.4f", cv_f2_dddh_mae),
+  Wall_ms = format(round(wall_clock_ms), big.mark = ","),
+  Pareto = ifelse(is_pareto_optimal_d4, "Yes", "No")
+)]
+setnames(s2_disp, c("Alignment and HSP Resolution Profile", "d4 r", "d4 MAE", "d4 Max", "d0 MAE", "d6 MAE", "LOO F2 MAE (pp)", "Wall (ms)", "Pareto"))
+format_supp_table(s2_disp, caption_text = "Complete nine-profile Stage A alignment and four-mode HSP overlap resolution ablation on n = 56 GGDC 3.0 pairs (including greedy-drop without trimming).", align_spec = c("l", "r", "r", "r", "r", "r", "r", "r", "c"), latex_font_size = 7.0)
+```
+
+```{=latex}
+\FloatBarrier
+\newpage
+```
+
+# Section S3 — Panel Composition, Calibration Model Audit, Grouped CV, and Exact Proportions
+
+```{r table_s3_composition}
+comp_disp <- copy(exp_a_comp)
+setnames(comp_disp, c("Taxonomic Group", "Panel", "Pairs", "GC Min (%)", "GC Max (%)", "Size Min (Mb)", "Size Max (Mb)", "F2 Min (%)", "F2 Max (%)"))
+format_supp_table(comp_disp, caption_text = "Taxonomic, G+C, genome-size, and GGDC 3.0 Formula 2 dDDH composition of the n = 56 calibration panel (54 unique genomes, 5 groups) and n = 35 external holdout panel (40 unique genomes, 5 star hubs, 27/35 pairs with both genomes unseen and 18/35 pairs from three unseen genera).", align_spec = c("l", "l", "r", "r", "r", "r", "r", "r", "r"), latex_font_size = 7.2)
+```
+
+```{r table_s3_forms}
+form_label_map <- c(
+  frozen_log_binomial_glm = "Frozen log-distance binomial GLM (default)",
+  log_quasibinomial_glm = "Log-distance quasi-binomial GLM",
+  log_beta_regression_mle = "Log-distance Beta regression (MLE)",
+  log_natural_cubic_spline_df3 = "Log-distance natural cubic spline (df = 3)",
+  linear_binomial_glm = "Linear-distance binomial GLM"
+)
+forms_disp <- exp_a_forms[, .(
+  Model = form_label_map[model_name],
+  Disp_Phi = ifelse(dispersion_or_phi < 0.01, sprintf("%.1e", dispersion_or_phi), ifelse(dispersion_or_phi > 100, sprintf("%.1e", dispersion_or_phi), sprintf("%.2f", dispersion_or_phi))),
+  LOO_Pair = sprintf("%.4f", n56_loo_pair_mae_pp),
+  LOO_Hub = sprintf("%.4f", n56_loo_hub_mae_pp),
+  LOO_Genus = sprintf("%.4f", n56_loo_genus_mae_pp),
+  Hold_MAE = sprintf("%.4f", holdout_n35_mae_pp),
+  Hold_RMSE = sprintf("%.4f", holdout_n35_rmse_pp),
+  Hold_Max = sprintf("%.4f", holdout_n35_max_err_pp),
+  Bound_MAE = sprintf("%.4f", holdout_boundary_n11_mae_pp),
+  Conc_70 = sprintf("%.1f%%", holdout_concordance_70_pct)
+)]
+setnames(forms_disp, c("Calibration Model", "Disp./Phi", "LOO-Pair", "LOO-Hub", "LOO-Genus", "Hold MAE", "Hold RMSE", "Hold Max", "60-80% MAE", "70% Conc."))
+format_supp_table(forms_disp, caption_text = "Functional-form comparison and grouped cross-validation (leave-one-pair-out, leave-one-hub-out across 5 groups, leave-one-genus-out, and zero-refit n = 35 external holdout; all errors in percentage points).", align_spec = c("l", "r", "r", "r", "r", "r", "r", "r", "r", "r"), latex_font_size = 7.0)
+```
+
+```{r table_s3_stability}
+param_clean_map <- c(
+  f2_beta0 = "Formula 2 intercept (beta_0)",
+  f2_beta1 = "Formula 2 log-d4 slope (beta_1)",
+  f2_env_v0 = "C.I. envelope constant (v_0)",
+  f2_env_v1 = "C.I. envelope linear log-d4 (v_1)",
+  f2_env_v2 = "C.I. envelope quadratic log-d4 (v_2)",
+  f2_prob_gamma0 = "Prob(DDH >= 70%) intercept (gamma_0)",
+  f2_prob_gamma1 = "Prob(DDH >= 70%) d4 slope (gamma_1)"
+)
+stab_disp <- exp_a_stab[, .(
+  Parameter = param_clean_map[parameter],
+  Frozen = sprintf("%.6f", frozen_estimate),
+  Boot_CI = sprintf("[%.6f, %.6f]", boot1000_ci_low, boot1000_ci_high),
+  LOO_Pair = sprintf("[%.6f, %.6f]", loo_pair_min, loo_pair_max),
+  LOO_Hub = sprintf("[%.6f, %.6f]", loo_hub_min, loo_hub_max)
+)]
+setnames(stab_disp, c("Formula 2 Parameter", "Frozen Estimate", "1,000-Bootstrap 95% CI", "LOO-Pair Range", "LOO-Hub Range (5 Groups)"))
+format_supp_table(stab_disp, caption_text = "Parameter stability of the frozen Formula 2 calibration model across 1,000 nonparametric bootstrap resamples, 56 leave-one-pair-out refits, and 5 leave-one-hub-out refits.", align_spec = c("l", "r", "l", "l", "l"), latex_font_size = 7.2)
+```
+
+```{r table_s3_hubs}
+hub_disp <- exp_a_hubs[, .(
+  Slice = slice_id,
+  Genus = genus,
+  n = pair_count,
+  Unseen_Genomes = both_genomes_unseen_count,
+  Bound_n = boundary_60_80_count,
+  d4_MAE = sprintf("%.6f", d4_mae),
+  F2_MAE = sprintf("%.4f", f2_dddh_mae_pp),
+  F2_Bias = sprintf("%+.4f", f2_dddh_bias_pp),
+  F2_Max = sprintf("%.4f", f2_dddh_max_abs_pp),
+  CI_Low_MAE = sprintf("%.4f", f2_ci_low_mae_pp),
+  CI_High_MAE = sprintf("%.4f", f2_ci_high_mae_pp),
+  Conc_70 = sprintf("%.0f%%", concordance_70_pct)
+)]
+setnames(hub_disp, c("Holdout Hub / Subset", "Genus", "n", "Both Unseen", "60-80%", "d4 MAE", "F2 MAE", "F2 Bias", "F2 Max", "CI Low MAE", "CI High MAE", "70%"))
+format_supp_table(hub_disp, caption_text = "Per-hub and strictly unseen-genome/unseen-genus breakdown of zero-refit n = 35 external holdout performance.", align_spec = c("l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "r", "c"), latex_font_size = 6.9)
+```
+
+```{r table_s3_exact_cis}
+ci_label_map <- c(
+  combined_n91_species70_concordance = "Combined n = 91: 70% species concordance",
+  combined_n91_subspecies79_concordance = "Combined n = 91: 79% subspecies concordance",
+  combined_n91_species70_sensitivity = "Combined n = 91: 70% sensitivity",
+  combined_n91_species70_specificity = "Combined n = 91: 70% specificity",
+  calibration_n56_species70_concordance = "Calibration n = 56: 70% concordance",
+  calibration_n55_nongrey_species70_concordance = "Calibration n = 55 non-grey (<65% or >75%): 70% concordance",
+  holdout_n35_species70_concordance = "Holdout n = 35: 70% species concordance",
+  holdout_n35_species70_sensitivity = "Holdout n = 35: 70% sensitivity",
+  holdout_n35_species70_specificity = "Holdout n = 35: 70% specificity",
+  holdout_n11_boundary_60_80_concordance = "Holdout boundary n = 11 (60-80%): 70% concordance",
+  holdout_n35_subspecies79_concordance = "Holdout n = 35: 79% subspecies concordance",
+  holdout_n35_subspecies79_sensitivity = "Holdout n = 35: 79% sensitivity",
+  holdout_n35_subspecies79_specificity = "Holdout n = 35: 79% specificity",
+  prefilter_n56_reliable_gt50_recall = "Prefilter (ANI>=80, AF>=5): n = 56 reliable >=50% recall",
+  prefilter_n91_reliable_gt50_recall = "Prefilter (ANI>=80, AF>=5): n = 91 reliable >=50% recall"
+)
+cis_disp <- exp_a_cis[metric_label %in% names(ci_label_map), .(
+  Metric = ci_label_map[metric_label],
+  Count = sprintf("%d/%d", success_count, trial_count),
+  Observed = sprintf("%.1f%%", proportion_pct),
+  CP_95 = sprintf("[%.2f%%, %.2f%%]", clopper_pearson_low_pct, clopper_pearson_high_pct),
+  Wilson_95 = sprintf("[%.2f%%, %.2f%%]", wilson_low_pct, wilson_high_pct)
+)]
+setnames(cis_disp, c("Taxonomic or Prefilter Proportion", "Hits / N", "Observed", "Clopper-Pearson 95% CI", "Wilson 95% CI"))
+format_supp_table(cis_disp, caption_text = "Exact 95% Clopper-Pearson and Wilson score confidence intervals for concordance, sensitivity, specificity, and prefilter recall proportions.", align_spec = c("l", "r", "r", "l", "l"), latex_font_size = 7.2)
+```
+
+```{r table_s3_boot_vs_model}
+boot_disp <- copy(exp_a_boot)
+setnames(boot_disp, c("dDDH Stratum", "n", "GGDC Model CI Width (pp)", "dddh Model CI Width (pp)", "HSP Boot 95% Mean Width (pp)", "HSP Boot Median Width (pp)", "Median Ratio (Model/Boot)"))
+format_supp_table(boot_disp, caption_text = "Comparison of GGDC-calibrated Model C.I. widths (reflecting wet-lab DDH vs. GBDP regression dispersion) against within-pair HSP bootstrap 95% interval widths (100 replicates) across n = 91 pairs.", align_spec = c("l", "r", "r", "r", "r", "r", "r"), latex_font_size = 7.2)
+```
+
+```{=latex}
+\FloatBarrier
+```
+
+# Section S4 — OGRI Baseline Comparators and In-Silico Stress Tests
+
+```{r table_s4_baselines_clean}
+s4a_wall_vec <- fifelse(
+  grepl("^dddh", exp_b_clean$method), exp_b_summary$dddh_wall_sec_91_pairs,
+  fifelse(grepl("Shredded", exp_b_clean$method), exp_b_summary$anib_wall_sec_91_pairs, exp_b_summary$skani_wall_sec_91_pairs)
+)
+s4a_disp <- exp_b_clean[, .(
+  Method = method,
+  Wall_s = sprintf("%.2f", s4a_wall_vec),
+  LOO_MAE = sprintf("%.4f", n55_loocv_mae_pp),
+  Hold_MAE = sprintf("%.4f", holdout_n35_mae_pp),
+  Hold_RMSE = sprintf("%.4f", holdout_n35_rmse_pp),
+  Hold_Max = sprintf("%.4f", holdout_n35_max_pp),
+  Bound_MAE = sprintf("%.4f", boundary_n11_mae_pp),
+  Bound_Max = sprintf("%.4f", boundary_n11_max_pp),
+  Conc_70 = sprintf("%d/35", conc70_n35),
+  Conc_79 = sprintf("%d/35", conc79_n35)
+)]
+setnames(s4a_disp, c("Method (Trained on n = 55 Reliable Pairs)", "91-Pair Wall (s)", "LOO MAE", "Hold MAE", "Hold RMSE", "Hold Max", "60-80% MAE", "60-80% Max", "70%", "79%"))
+format_supp_table(s4a_disp, caption_text = "Head-to-head comparison of dddh against 1,020-bp shredded ANIb and skani ANI (charitably excluding the single 1.55%-coverage MAG artifact from n = 56 training; all errors in pp on zero-refit n = 35 holdout; 18 workers).", align_spec = c("l", "r", "r", "r", "r", "r", "r", "r", "c", "c"), latex_font_size = 7.0)
+```
+
+```{r table_s4_ani_thresholds}
+s4t_disp <- exp_b_thresh[, .(
+  Rule = rule,
+  n = n_pairs,
+  Concordant = sprintf("%d/%d (%.2f%%)", concordant, n_pairs, concordance_pct),
+  FP_ge70 = false_positives_ge70,
+  FN_ge70 = false_negatives_ge70
+)]
+setnames(s4t_disp, c("Classification Rule vs. GGDC 3.0 >= 70%", "n", "Concordance", "False Pos.", "False Neg."))
+format_supp_table(s4t_disp, caption_text = "Standard ANI 95% and 96% rule-of-thumb concordance against GGDC 3.0 >= 70% species delineation across all n = 91 pairs and n = 16 boundary (60-80%) pairs.", align_spec = c("l", "r", "r", "r", "r"), latex_font_size = 7.2)
+```
+
+```{r table_s4_insilico_pert}
+s4b_disp <- exp_c_summary[, .(
+  Group = perturbation_group,
+  Level = perturbation_level,
+  N50_kb = sprintf("%.1f", median_n50_kb),
+  d4_Mean = sprintf("%.5f", mean_abs_delta_d4),
+  F2_Mean = sprintf("%.3f", mean_abs_delta_f2_pp),
+  F2_Max = sprintf("%.3f", max_abs_delta_f2_pp),
+  F1_Mean = sprintf("%.3f", mean_abs_delta_f1_pp),
+  F1_Max = sprintf("%.3f", max_abs_delta_f1_pp),
+  F3_Mean = sprintf("%.3f", mean_abs_delta_f3_pp),
+  F3_Max = sprintf("%.3f", max_abs_delta_f3_pp),
+  Flips = flips_70_count
+)]
+setnames(s4b_disp, c("Perturbation", "Level", "Med. N50 (kb)", "Mean |d4|", "F2 Mean (pp)", "F2 Max (pp)", "F1 Mean (pp)", "F1 Max (pp)", "F3 Mean (pp)", "F3 Max (pp)", "70% Flips"))
+format_supp_table(s4b_disp, caption_text = "In-silico draft fragmentation, base-deletion incompleteness, and foreign DNA contamination stress test across six validated congeneric pairs (48 perturbed runs).", align_spec = c("l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "c"), latex_font_size = 7.0)
+```
+
+```{r table_s4_mobile_guardrail}
+s4c_disp <- exp_c_mobile[, .(
+  Pair = fifelse(grepl("Micro", pair_tag), "Microbacterium vs. Clostridium", "Pseudarthrobacter vs. Pseudomonas"),
+  Condition = fifelse(grepl("50 kb", condition), "+50 kb shared plasmid", "Unperturbed control"),
+  Mode = fifelse(run_mode == "Unprefiltered", "Unprefiltered", "2D prefilter (80/5)"),
+  Mean_Cov = ifelse(is.na(mean_cov), "--", sprintf("%.2f%%", 100 * mean_cov)),
+  F2_dDDH = ifelse(is.na(dddh_f2_pct), "NA (blocked)", sprintf("%.2f%%", dddh_f2_pct)),
+  skani_ANI_AF = ifelse(is.na(skani_ani), "No hit", sprintf("%.1f%% / %.2f%%", skani_ani, skani_af_min)),
+  Status = status,
+  Flags = qc_flags
+)]
+setnames(s4c_disp, c("Cross-Phylum Pair", "Condition", "Mode", "HSP Cov.", "F2 dDDH", "skani ANI/AF", "Status", "QC Flags"))
+format_supp_table(s4c_disp, caption_text = "Shared 50 kb identical plasmid spike-in on two unrelated cross-phylum pairs demonstrating unguarded Formula 2 inflation versus QC flag detection and 2D prefilter blocking.", align_spec = c("l", "l", "l", "r", "r", "r", "l", "l"), latex_font_size = 6.6)
+```
+
+```{=latex}
+\FloatBarrier
+```
+
+# Section S5 — Complete 28-Point Scaling, Process-Tree RSS, Prefilter Grid, and FastME Diagnostics
+
+```{r table_s5_scaling_28}
+track_labels <- c(
+  microbacterium_prefiltered = "Microbacterium, prefiltered",
+  microbacterium_unprefiltered = "Microbacterium, all pairs",
+  streptomyces_prefiltered = "Streptomyces, prefiltered",
+  streptomyces_unprefiltered = "Streptomyces, all pairs"
+)
+s5a_disp <- scaling_28[, .(
+  Track = track_labels[track],
+  N = n_genomes,
+  Pairs = sprintf("%s / %s", format(ok_pairs, big.mark = ","), format(total_pairs, big.mark = ",")),
+  Pass = sprintf("%.1f%%", pass_rate_pct),
+  Wall_s = sprintf("%.2f", wall_clock_sec),
+  RSS_MB = sprintf("%.1f", peak_rss_mb),
+  skani_ms = format(skani_ms, big.mark = ","),
+  makedb_ms = format(makedb_ms, big.mark = ","),
+  Rust_pct = sprintf("%.2f%%", rust_overhead_pct)
+)]
+setnames(s5a_disp, c("Track", "N", "Aligned / Total", "Pass Rate", "Wall (s)", "Pre-Opt RSS (MB)", "skani (ms)", "makedb (ms)", "Rust Overhead"))
+format_supp_table(s5a_disp, caption_text = "Complete 28-point N = 2 to 128 scaling matrix across four tracks (18 workers, one thread per blastn, no cache, pre-streaming baseline).", align_spec = c("l", "r", "r", "r", "r", "r", "r", "r", "r"), latex_font_size = 6.9)
+```
+
+```{r table_s5_process_tree_rss}
+if (!is.null(exp_e_rss) && nrow(exp_e_rss) > 0L) {
+  s5b_disp <- exp_e_rss[, .(
+    Profile = gsub("_", " ", profile_label),
+    Cohort = ifelse(grepl("micro", track), "Microbacterium (3.5 Mb)", "Streptomyces (8.3 Mb)"),
+    N = n_genomes,
+    Jobs = worker_jobs,
+    Aligned = sprintf("%s / %s", format(ok_pairs, big.mark = ","), format(total_pairs, big.mark = ",")),
+    Wall_s = sprintf("%.1f", wall_clock_sec),
+    Single_RSS = sprintf("%.1f", single_process_ru_maxrss_mb),
+    Core_RSS = sprintf("%.1f", dddh_core_peak_rss_mb),
+    Children_RSS = sprintf("%.1f", children_peak_rss_mb),
+    Tree_RSS = sprintf("%.1f", tree_aggregate_peak_rss_mb),
+    Max_Procs = peak_process_count
+  )]
+  setnames(s5b_disp, c("Hardware Profile", "Cohort (Prefiltered)", "N", "Jobs", "Aligned / Total", "Wall (s)", "Single-Proc Max RSS (MB)", "dddh-core RSS (MB)", "Children RSS (MB)", "Whole-Tree Peak RSS (MB)", "Peak Procs"))
+  format_supp_table(s5b_disp, caption_text = "Whole-process-tree aggregate Peak RSS (100 ms /proc sampling of dddh-core plus all concurrent blastn, makeblastdb, and skani children) versus /usr/bin/time single-process maximum RSS across 4-core laptop, 8-core laptop, and 18-core workstation profiles.", align_spec = c("l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "r"), latex_font_size = 6.8)
+}
+```
+
+```{r table_s5_prefilter_grid}
+s5c_disp <- exp_d_grid[af_threshold_pct %in% c(0, 2, 5, 10, 20), .(
+  ANI = sprintf("%.0f%%", ani_threshold_pct),
+  AF = sprintf("%.0f%%", af_threshold_pct),
+  Recall_70 = sprintf("%d/%d (%.0f%%)", n91_ge70_recall_hits, n91_ge70_total, n91_ge70_recall_pct),
+  Recall_50 = sprintf("%d/%d (%.0f%%)", n91_ge50_recall_hits, n91_ge50_total, n91_ge50_recall_pct),
+  Art91_Blk = ifelse(n91_artifact_blocked == 1L, "Yes", "No"),
+  Edges_895 = format(n895_retained_edges, big.mark = ","),
+  Pct_All = sprintf("%.2f%%", n895_retained_pct_all_pairs),
+  Art895_Blk = sprintf("%s / 2,243 (%.2f%%)", format(n895_artifacts_blocked, big.mark = ","), n895_artifact_block_rate_pct)
+)]
+setnames(s5c_disp, c("ANI >=", "AF >=", "n=91 >=70% Recall", "n=91 >=50% Recall", "91-Pair Artifact Blocked", "895-Genome Retained Edges", "% of 400,065 Pairs", "895-Genome High-ANI/Low-AF Blocked"))
+format_supp_table(s5c_disp, caption_text = "Two-dimensional (ANI, AF) prefilter sensitivity grid across all n = 91 validated pairs and 895-genome bacterial collection (102,449 skani edges out of 400,065 possible unordered pairs).", align_spec = c("r", "r", "r", "r", "c", "r", "r", "r"), latex_font_size = 6.8)
+```
+
+```{r table_s5_fastme_diag}
+s5d_disp <- exp_d_fastme[, .(
+  Comparison = comparison,
+  Tips = tip_count,
+  Neg_Edges = neg_branch_count,
+  Min_Edge = sprintf("%.5f", min_branch_length),
+  Raw_RF = raw_rf_distance,
+  Norm_RF = sprintf("%.4f", normalized_rf)
+)]
+setnames(s5d_disp, c("Streptomyces 99-Genome FastME Diagnostic", "Tips", "Neg. Branches", "Min Branch", "Raw RF", "Norm. RF"))
+format_supp_table(s5d_disp, caption_text = "FastME-bal phylogenetic masking sensitivity on the 99-genome Streptomyces cohort (3,560/4,851 pairs prefiltered; 42-genome complete unprefiltered clique retains nRF = 0.0000 and cophenetic r = 1.0000, while deep inter-clade branches show negative lengths and shift under fill sensitivity). All three hierarchical clustering linkages (average, single, complete) and fill=0.50/1.0 yield 22 identical species clusters (100% pairwise Rand agreement).", align_spec = c("l", "r", "r", "r", "r", "r"), latex_font_size = 7.0)
+```
+
+```{=latex}
+\FloatBarrier
+\newpage
+```
+
+# Section S6 — Complete 91-Pair GGDC 3.0 Validation Dataset (`n = 56` Calibration + `n = 35` Holdout)
+
+```{r table_s1_all_91}
+s1_disp <- table_s1_full[, .(
+  Panel = panel,
+  Genus = genus,
+  Genome_A = genome_a,
+  Genome_B = genome_b,
+  GC = sprintf("%.1f", mean_gc),
+  GGDC_d4 = sprintf("%.4f", ggdc_d4),
+  Local_d4 = sprintf("%.4f", local_d4),
+  GGDC_F2 = sprintf("%.1f", ggdc_f2),
+  Local_F2 = sprintf("%.2f", local_f2),
+  Err = sprintf("%+.2f", f2_err_pp),
+  GGDC_CI = ggdc_ci,
+  Local_CI = local_ci,
+  ANI_AF = sprintf("%.1f/%.1f", skani_ani, min_af)
+)]
+setnames(s1_disp, c("Panel", "Genus", "Genome A", "Genome B", "GC%", "GGDC d4", "dddh d4", "GGDC F2", "dddh F2", "Err", "GGDC CI", "dddh CI", "ANI/AF"))
+format_supp_table(
+  s1_disp,
+  caption_text = "Complete 91-pair GGDC 3.0 validation dataset (n = 56 calibration pairs plus n = 35 zero-refit external holdout pairs) ordered by panel and official GGDC 3.0 Formula 2 dDDH (%).",
+  align_spec = c("l", "l", "l", "l", "r", "r", "r", "r", "r", "r", "l", "l", "r"),
+  latex_font_size = 6.0,
+  use_longtable = TRUE
+)
+```

@@ -3,7 +3,14 @@ title: "dDDH: Local GBDP Formula 2 (d4)-based digital DNA-DNA hybridization esti
 message: "If you use dDDH in your research, please cite this software alongside the foundational GBDP/GGDC publications."
 type: software
 version: "0.1.0"
-doi: "10.5281/zenodo.25193380"
+doi: "10.5281/zenodo.25193381"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25193381"
+    description: "Version 0.1.0 archive on Zenodo"
+  - type: doi
+    value: "10.5281/zenodo.25193380"
+    description: "Concept DOI representing all versions on Zenodo"
 license: MIT
 repository-code: "https://github.com/kadutrufen/dDDH"
 url: "https://github.com/kadutrufen/dDDH"

@@ -20,7 +20,7 @@ This software is a **transparent, local GBDP Formula 2 ($d_4$)-based digital DNA
   - empty files or zero contigs,
   - sequence lines occurring before any `>` header,
   - zero-length contigs,
-  - invalid non-IUPAC nucleotide characters outside `ACGTRYKMSWBDHVN` (case-insensitive; rejects protein FASTAs or corrupt files).
+  - invalid non-IUPAC nucleotide characters outside `ACGTRYKMSWBDHVN` (case-insensitive; rejects protein FASTAs or corrupt files). All 15 valid IUPAC nucleotide symbols are uppercased and preserved verbatim in canonical staged FASTAs passed to `makeblastdb`/`blastn`/`nucmer`.
 - For each genome $X$:
   - `file_sha256`: SHA-256 of raw uncompressed input byte stream (provenance).
   - $\lambda_X = \text{total\_len}$: total count of valid IUPAC nucleotide bases across all contigs.
@@ -174,8 +174,8 @@ FASTA QC + SHA256  ──▶  [Optional Prefilter: skani]
 - **CLI & Nextflow Preset (`--preset ggdc3` vs `legacy-w11`):** Both `02_scripts/cli/dddh` and `02_scripts/workflows/dddh_pipeline.nf` default to `--preset ggdc3` (`--word-size 38 --hsp-len-metric aln_len --trim-mode btop_query_only --dust no --soft-masking false`), while allowing any explicit flag to override the preset.
 - **Native Pure-Rust Calibration (`--calibrate`, `--calibrate-json <path>`):** `dddh-core` (`02_scripts/core_rust/src/calibration.rs`) embeds full IEEE-754 double weights (`digits = NA`) from `02_scripts/core_rust/assets/ggdc3_calibrated_n56.json` via `include_str!`, appending all 19 calibrated columns directly to `--out` with **zero R runtime dependency** (and supporting custom exported JSON models via `--calibrate-json`, while `--calibrate-model <rds>` remains available via optional `calibrate_dddh.R`).
 - **Log-Distance dDDH% GLM + Exact Boundaries:** For each formula $k \in \{1, 2, 3\}$ mapping distance $d \in \{d_0, d_4, d_6\}$, fits `glm(dddh/100 ~ log(max(d, 1e-6)), family = quasibinomial("logit"))` over interior training pairs $d \in (0, 1)$, enforcing exact boundaries $d \le 0 \implies 100\%$ and $d \ge 1 \implies 0\%$ at prediction time (`PREFILTERED_*` rows emit `NA` while preserving `qc_flags` and `calibration_status = status`).
-- **GGDC-Matched Model C.I. Variance Envelope:** Rather than raw `se.fit` (which reflects only GLM regression uncertainty), `--mode fit` regresses observed GGDC 3.0 logit half-widths squared $h_\text{obs}^2 = \big[\frac{1}{2}(\text{logit}(\text{CI}_\text{high}/100) - \text{logit}(\text{CI}_\text{low}/100))\big]^2$ against a quadratic in $\log d$:
-  $$\sigma_\eta(d) = \sqrt{\max\big(v_0 + v_1 \log d + v_2 (\log d)^2,\; 10^{-8}\big)}, \qquad \text{CI}_{\text{low/high}}(d) = 100 \cdot \text{logistic}\big(\hat{\eta}(d) \mp \sigma_\eta(d)\big).$$
+- **GGDC-Matched Model C.I. Variance Envelope:** Rather than raw `se.fit` (which reflects only GLM regression uncertainty), `--mode fit` regresses observed GGDC 3.0 logit half-widths squared $h_\text{obs}^2 = \big[\frac{1}{2}(\text{logit}(\text{CI}_\text{high}/100) - \text{logit}(\text{CI}_\text{low}/100))\big]^2$ against a quadratic in $x = \ln(\max(d, 10^{-6}))$:
+  $$\hat{h}(d) = \sqrt{\max\big(v_0 + v_1 x + v_2 x^2,\; 10^{-8}\big)}, \qquad \text{CI}_{\text{low/high}}(d) = 100 \cdot \text{logistic}\big(\hat{\eta}(d) \mp \hat{h}(d)\big).$$
 - **`Prob(DDH >= 70%)` & Borderline Flag:** Fits linear-distance `logit(P/100) ~ d` per formula to emit `prob_dddh_ge_70_f1`, `prob_dddh_ge_70_f2`, and `prob_dddh_ge_70_f3`, plus `borderline_70_flag = (dddh_f2_ci_low < 70.0) & (dddh_f2_ci_high >= 70.0)`.
 - **Minimal-Dependency Packaging (`05_admin/bioconda/`):** Installing `dddh` installs `dddh-core`, `dddh`, and optional `share/dddh/{R,workflows}` assets while requiring only `blast >=2.12` and `skani >=0.3` at runtime (`arrow` is loaded lazily via `requireNamespace("arrow")` only when `--parquet-out` is passed to `cache_store.R`).
 

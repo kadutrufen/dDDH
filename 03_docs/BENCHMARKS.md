@@ -168,11 +168,11 @@ Evaluated via [`02_scripts/tests/benchmark_genome_scaling.sh`](../02_scripts/tes
 | `streptomyces_unprefiltered` | 128 | 8,128 / 8,128 | 3,954.98 | 2,222.7 | 4,668 | 801 | 1.067% |
 
 - **Empirical power-law exponents ($T \propto N^\alpha$ over $N \ge 16$):**
-  - `microbacterium_prefiltered`: $\alpha = 1.21$ ($R^2 = 0.927$); `microbacterium_unprefiltered`: $\alpha = 1.93$ ($R^2 = 1.000$) — **`7.55x`** prefilter speedup at $N = 128$ (`162.13 s` vs. `1,223.49 s`).
-  - `streptomyces_prefiltered`: $\alpha = 1.74$ ($R^2 = 0.999$); `streptomyces_unprefiltered`: $\alpha = 1.91$ ($R^2 = 0.999$) — **`2.75x`** prefilter speedup at $N = 128$ (`1,437.45 s` vs. `3,954.98 s`).
+  - `microbacterium_prefiltered`: $\alpha = 1.21$ ($R^2 = 0.927$); `microbacterium_unprefiltered`: $\alpha = 1.93$ ($R^2 = 1.000$) — **`7.55x`** baseline (`7.86x` post-streaming) prefilter speedup at $N = 128$ (`162.13 s` baseline / `155.58 s` streaming vs. `1,223.49 s`, at `8.23%` pass rate).
+  - `streptomyces_prefiltered`: $\alpha = 1.74$ ($R^2 = 0.999$); `streptomyces_unprefiltered`: $\alpha = 1.91$ ($R^2 = 0.999$) — **`2.75x`** baseline (`2.72x` post-streaming) prefilter speedup at $N = 128$ (`1,437.45 s` baseline / `1,451.77 s` streaming vs. `3,954.98 s`, at `17.96%` pass rate).
 - **Parallel `makeblastdb` staging speedup (`microbacterium_prefiltered`, `--no-cache`, `--jobs 1` vs. `18`):**
   - $N = 64$ (`57` staged genomes): `4,268 ms -> 285 ms` (**`14.98x`** staging speedup; `9.87x` total wall speedup `369.34 s -> 37.43 s`).
-  - $N = 128$ (`117` staged genomes): `7,943 ms -> 510 ms` (**`15.58x`** staging speedup; `9.90x` total wall speedup `1,604.30 s -> 162.13 s`).
+  - $N = 128$ (`117` staged genomes): `7,943 ms -> 510 ms` (**`15.57x`** staging speedup; `9.90x` total wall speedup `1,604.30 s -> 162.13 s`).
 
 ### 4.2 Zero-Retention Streaming FASTA QC & On-Demand Staging (Peak RSS Before vs. After)
 
@@ -187,7 +187,31 @@ Removing retained contig byte buffers from `GenomeQualityControl` and streaming 
 
 ![Figure 2: All-vs-all genome scaling from N = 2 to 128 across four tracks, pipeline phase shares, and pre- vs. post-refactor bounded Peak RSS](figures/genome_scaling_figure.png)
 
-*Figure 2. All-vs-all wall-clock scaling from `N = 2` to `128` genomes across prefiltered and unprefiltered *Microbacterium* (`~3.5 Mb`) and *Streptomyces* (`~8.3 Mb`) ladders (Panel A), wall-equivalent pipeline phase breakdown showing <1.2% Rust overhead (Panel B), and Peak RSS reduction after eliminating $O(N)$ contig retention (Panel C).*
+*Figure 2. All-vs-all wall-clock scaling from `N = 2` to `128` genomes across prefiltered and unprefiltered *Microbacterium* (`~3.5 Mb`) and *Streptomyces* (`~8.3 Mb`) ladders (Panel A), wall-equivalent pipeline phase breakdown showing <1.2% Rust overhead (Panel B), and single-process Peak RSS reduction after eliminating $O(N)$ contig retention (Panel C).*
+
+### 4.2b Whole-Process-Tree Aggregate Peak RSS & 4-/8-Core Laptop Profiles
+
+Measured via `02_scripts/tests/benchmark_process_tree_and_laptop.sh` (sampling `VmRSS` across `dddh-core` plus all active `blastn`/`makeblastdb`/`skani` child processes every 100 ms alongside `/usr/bin/time -v` single-process `ru_maxrss`, `--preset ggdc3 --calibrate --ani --bootstrap 100 --no-cache`):
+
+| Profile | Cohort (Prefiltered) | $N$ | Jobs | Aligned / Total | Wall (s) | Single-Proc `ru_maxrss` (MB) | `dddh-core` Parent RSS (MB) | Children Sum RSS (MB) | Whole-Tree Peak RSS (MB) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Laptop 4-core | *Microbacterium* (~3.5 Mb) | 64 | 4 | 148 / 2,016 | 102.2 | 162.1 | 48.6 | 553.7 | **602.4** (0.59 GiB) |
+| Laptop 8-core | *Microbacterium* (~3.5 Mb) | 64 | 8 | 148 / 2,016 | 57.9 | 162.2 | 79.2 | 1,047.3 | **1,126.4** (1.10 GiB) |
+| Workstation 18-core | *Microbacterium* (~3.5 Mb) | 64 | 18 | 148 / 2,016 | 51.1 | 190.1 | 130.4 | 2,389.0 | **2,485.0** (2.43 GiB) |
+| Workstation 18-core | *Microbacterium* (~3.5 Mb) | 128 | 18 | 669 / 8,128 | 192.7 | 278.8 | 168.2 | 2,216.5 | **2,372.6** (2.32 GiB) |
+| Laptop 4-core | *Microbacterium* (~3.5 Mb) | 128 | 4 | 669 / 8,128 | 431.2 | 166.5 | 54.2 | 589.8 | **644.0** (0.63 GiB) |
+| Workstation 18-core | *Streptomyces* (~8.3 Mb) | 64 | 18 | 423 / 2,016 | 542.7 | 811.9 | 370.3 | 5,999.5 | **6,348.1** (6.20 GiB) |
+
+Whole-process-tree memory scales with `--jobs` (concurrent `blastn` child footprint) rather than cohort size $N$: doubling *Microbacterium* from `N = 64` to `N = 128` keeps 4-core laptop total tree RAM flat (`602.4 -> 644.0 MB`; 7.2 min wall time for 8,128 pairs) and 18-core workstation total tree RAM flat (`2,485.0 -> 2,372.6 MB`).
+
+### 4.2c OGRI Baseline Comparison, Calibration Dependence Audit, & In-Silico Stress Tests
+
+- **Calibration dependence & model audit (`02_scripts/R/audit_calibration_and_dependence.R`):** Across the `n = 56` calibration set (`54` unique genomes across `5` groups / `7` taxonomic lineages), leave-one-hub-out grouped CV MAE is **`0.0631 pp`** (`RMSE 0.0868 pp`) and leave-one-genus-out CV MAE is **`0.0838 pp`** (confirming negligible star-hub overfitting). Quasi-binomial dispersion is $\hat{\phi} = 5.0 \times 10^{-6}$, Beta regression MLE matches to `0.0002 pp` (`0.0630 pp` holdout), and natural cubic splines (`df = 3`) are slightly worse on grouped-hub CV (`0.0665 pp`). On `n = 35` holdout (`40` unique genomes; `27/35` pairs with both genomes unseen; `18/35` from 3 completely unseen genera), every star hub achieves Formula 2 MAE `<= 0.0742 pp` and `100%` 70% concordance (`91/91` combined Clopper–Pearson 95% CI: `96.03%–100%`). GGDC-calibrated Model C.I. widths (`4.78 pp` mean) are `4.78×` wider at median than within-pair HSP bootstrap 95% intervals (`1.79 pp` mean, `1.03 pp` median), distinguishing empirical wet-lab regression dispersion from alignment resampling variance.
+- **Head-to-head OGRI baselines across all `n = 91` pairs (`02_scripts/R/benchmark_ogri_baselines.R`, 18 workers):** `dddh` completes all 91 pairs in **`102.6 s`** (`0.0628 pp` holdout MAE, `0.0535 pp` boundary MAE) vs. 1,020-bp shredded ANIb (`2,082.4 s` = `20.3×` slower; `0.5228 pp` holdout MAE on charitable `n = 55` reliable fit, `0.8952 pp` on full `n = 56`) and `skani` ANI (`0.98 s`; `1.3340 pp` holdout MAE on charitable `n = 55` fit, `1.4088 pp` boundary MAE). Standard `skani ANI >= 95%` and `>= 96%` thresholds both misclassify real *Pseudarthrobacter* boundary pair `P13533 vs. GCF_050156205.1` (`96.48%` `skani` ANI, `95.79%` ANIb vs. `67.3%` GGDC F2 and `67.38%` `dddh`). Dropping overlapping HSPs without trimming (`greedy_drop`) degrades `d0` MAE `27×` (`0.1002`) and Formula 2 LOO-CV MAE nearly `7×` (`0.4088 pp`).
+- **In-silico draft fragmentation, incompleteness, contamination, & mobile-element stress tests (`02_scripts/R/run_insilico_stress_tests.R`):** Across 6 validated congeneric pairs × 8 perturbations (48 runs), Formula 2 stays within `0.222 pp` mean drift at 600 contigs (median N50 `7.0 kb`), `0.572 pp` mean drift at 40% base deletion (vs. `26.89 pp` Formula 1 and `25.50 pp` Formula 3), and `0.002 pp` max drift at 15% foreign bacterial DNA (`0/48` species flips). Spiking a shared 50 kb identical plasmid (~1.1%–1.2% coverage) into two unrelated cross-phylum pairs inflates unguarded Formula 2 to `100.0%` and `70.8%`, whereas `dddh` flags `2/2` with `LOW_COVERAGE_D4_UNRELIABLE` + `SKANI_HIGH_ANI_LOW_AF` and blocks `2/2` cleanly under `--prefilter-ani 80.0 --prefilter-af 5.0`.
+- **91-pair / 895-genome 2D prefilter grid & FastME masking (`02_scripts/R/audit_prefilter_and_trees.R`):** `--prefilter-ani 80.0 --prefilter-af 5.0` retains `51/51` (`100%`, 95% CI `93.02%–100%`) reliable `>= 50%` GGDC pairs and `32/32` (`100%`, 95% CI `89.11%–100%`) `>= 70%` pairs while blocking `2,241/2,243` (`99.91%`) high-ANI/low-AF edges across `102,449` `skani` edges (out of `400,065` possible pairs). On 99 *Streptomyces* genomes, average-, single-, and complete-linkage clustering all yield `22` identical species clusters (`100%` Rand agreement), and the complete `42`-genome unprefiltered clique retains `nRF = 0.0000` (cophenetic $r = 1.0000$) inside the full masked FastME tree, while deep inter-clade branches across prefiltered pairs exhibit 19 negative edges and shift under fill sensitivity (`nRF = 0.0625` at `0.50`).
+
+![Supplementary Figure S1: Head-to-head OGRI baselines, draft perturbation stability, and 50 kb mobile-element guardrail verification](figures/v3_robustness_and_baselines_figure.png)
 
 ---
 

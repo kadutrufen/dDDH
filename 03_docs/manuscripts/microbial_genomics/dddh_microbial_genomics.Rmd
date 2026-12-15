@@ -3,7 +3,7 @@
 # This reproducible R Markdown manuscript computes all summary statistics and tables
 # dynamically from tracked and locally reproduced benchmark artifacts in the dDDH
 # repository. Authors should review and polish final prose prior to journal submission.
-title: "dddh: local and HPC GBDP Formula 2 digital DNA-DNA hybridization with bounded memory and artifact guardrails"
+title: "dddh: a GGDC 3.0-calibrated GBDP Formula 2 framework for scalable bacterial genome comparisons"
 author:
   - "Carlos Eduardo Madureira Trufen$^{1,*}$ (ORCID: 0000-0003-1216-0418)"
   - "Stanislava Bezdíček Králová$^{1}$ (ORCID: 0000-0003-3384-5328)"
@@ -36,7 +36,6 @@ header-includes:
   - \usepackage{float}
   - \usepackage{microtype}
   - \usepackage{lineno}
-  - \linenumbers
   - \usepackage{setspace}
   - \onehalfspacing
 ---
@@ -71,7 +70,7 @@ resolve_repository_root <- function() {
   stop("Unable to locate dDDH repository root from working directory: ", getwd())
 }
 
-format_clean_table <- function(input_table, caption_text = NULL, align_spec = NULL, latex_font_size = 8.0) {
+format_clean_table <- function(input_table, caption_text = NULL, align_spec = NULL, latex_font_size = 7.8) {
   if (knitr::is_latex_output()) {
     kable_output <- knitr::kable(
       input_table,
@@ -113,11 +112,12 @@ build_repo_path <- function(relative_path) file.path(repo_root, relative_path)
 
 # Core model and n=56 validation data
 model_asset <- fromJSON(build_repo_path("02_scripts/core_rust/assets/ggdc3_calibrated_n56.json"))
-leaderboard_table <- fread(build_repo_path("04_results/ggdc_n56_validation/sweep_eval/profile_leaderboard.tsv"))
-ggdc3_profile_row <- leaderboard_table[profile_name == "w38_btop_query_only_aln_len_dust_no"][1L]
-btop_exact_row <- leaderboard_table[profile_name == "w38_btop_exact_aln_len_dust_no"][1L]
-mean_span_row <- leaderboard_table[profile_name == "w38_btop_query_only_mean_dust_soft"][1L]
-nucmer_row <- leaderboard_table[profile_name == "engine_nucmer"][1L]
+ablation_9_table <- fread(build_repo_path("04_results/v3_experiments/experiment_b/full_9_profile_ablation.tsv"))
+ggdc3_profile_row <- ablation_9_table[profile_name == "w38_btop_query_only_aln_len_dust_no"][1L]
+btop_exact_row <- ablation_9_table[profile_name == "w38_btop_exact_aln_len_dust_no"][1L]
+greedy_drop_row <- ablation_9_table[profile_name == "w38_greedy_drop_aln_len_dust_no"][1L]
+mean_span_row <- ablation_9_table[profile_name == "w38_btop_query_only_mean_dust_soft"][1L]
+nucmer_row <- ablation_9_table[profile_name == "engine_nucmer"][1L]
 parity_summary <- fromJSON(build_repo_path("04_results/ggdc_n56_validation/rust_vs_r_parity_n56.json"))
 n56_benchmark_table <- fread(build_repo_path("01_data/ggdc_benchmark/milestone2_n56_ggdc_filled.tsv"))
 
@@ -126,6 +126,28 @@ holdout_summary <- fromJSON(build_repo_path("04_results/ggdc_holdout_evaluation/
 holdout_manifest <- fread(build_repo_path("01_data/ggdc_benchmark/holdout_external_manifest.tsv"))
 holdout_filled <- fread(build_repo_path("01_data/ggdc_benchmark/holdout_external_ggdc_filled.tsv"))
 holdout_comparison <- fread(build_repo_path("04_results/ggdc_holdout_evaluation/holdout_pair_comparison.tsv"))
+
+# V3 computational experiments (A-E)
+exp_a_summary <- fromJSON(build_repo_path("04_results/v3_experiments/experiment_a/experiment_a_summary.json"))
+exp_a_forms <- fread(build_repo_path("04_results/v3_experiments/experiment_a/functional_form_comparison.tsv"))
+exp_a_hubs <- fread(build_repo_path("04_results/v3_experiments/experiment_a/holdout_per_hub_breakdown.tsv"))
+exp_a_cis <- fread(build_repo_path("04_results/v3_experiments/experiment_a/exact_proportion_cis.tsv"))
+exp_a_boot <- fread(build_repo_path("04_results/v3_experiments/experiment_a/bootstrap_vs_model_ci_comparison.tsv"))
+
+exp_b_summary <- fromJSON(build_repo_path("04_results/v3_experiments/experiment_b/experiment_b_summary.json"))
+exp_b_full <- fread(build_repo_path("04_results/v3_experiments/experiment_b/ogri_baseline_comparison_summary.tsv"))
+exp_b_clean <- fread(build_repo_path("04_results/v3_experiments/experiment_b/ogri_baseline_clean_n55_fit.tsv"))
+exp_b_discord <- fread(build_repo_path("04_results/v3_experiments/experiment_b/skani_ani_boundary_disagreements.tsv"))
+
+exp_c_summary <- fromJSON(build_repo_path("04_results/v3_experiments/experiment_c/experiment_c_summary.json"))
+exp_c_stress <- fread(build_repo_path("04_results/v3_experiments/experiment_c/insilico_stress_summary_by_perturbation.tsv"))
+exp_c_mobile <- fread(build_repo_path("04_results/v3_experiments/experiment_c/mobile_element_guardrail_results.tsv"))
+
+exp_d_summary <- fromJSON(build_repo_path("04_results/v3_experiments/experiment_d/experiment_d_summary.json"))
+exp_d_grid <- fread(build_repo_path("04_results/v3_experiments/experiment_d/prefilter_2d_sensitivity_grid.tsv"))
+exp_d_fastme <- fread(build_repo_path("04_results/v3_experiments/experiment_d/streptomyces_fastme_diagnostics.tsv"))
+
+exp_e_rss <- fread(build_repo_path("04_results/v3_experiments/experiment_e/process_tree_rss_and_laptop.tsv"))
 
 compute_agreement_stats <- function(predicted_values, observed_values) {
   diff_values <- predicted_values - observed_values
@@ -159,13 +181,45 @@ boundary_f3 <- compute_agreement_stats(boundary_comparison$dddh_f3_pct, boundary
 boundary_prob70 <- compute_agreement_stats(boundary_comparison$prob_dddh_ge_70_f2, boundary_comparison$ggdc_prob70_f2)
 
 holdout_unique_genomes <- length(unique(c(holdout_manifest$fasta_a, holdout_manifest$fasta_b)))
-holdout_genera_count <- length(unique(holdout_manifest$genus_hint))
 holdout_gc_min <- min(c(holdout_manifest$gc_a, holdout_manifest$gc_b))
 holdout_gc_max <- max(c(holdout_manifest$gc_a, holdout_manifest$gc_b))
 holdout_dddh_min <- min(holdout_filled$ggdc_dddh_f2)
 holdout_dddh_max <- max(holdout_filled$ggdc_dddh_f2)
 
-# Build per-genus summary dynamically
+# Key Experiment A rows
+frozen_form_row <- exp_a_forms[model_name == "frozen_log_binomial_glm"][1L]
+beta_form_row <- exp_a_forms[model_name == "log_beta_regression_mle"][1L]
+spline_form_row <- exp_a_forms[model_name == "log_natural_cubic_spline_df3"][1L]
+unseen_genera_row <- exp_a_hubs[slice_id == "unseen_genera_only"][1L]
+both_unseen_row <- exp_a_hubs[slice_id == "both_genomes_unseen"][1L]
+ci_91_row <- exp_a_cis[metric_label == "combined_n91_species70_concordance"][1L]
+ci_35_row <- exp_a_cis[metric_label == "holdout_n35_species70_concordance"][1L]
+ci_b11_row <- exp_a_cis[metric_label == "holdout_n11_boundary_60_80_concordance"][1L]
+ci_79_sens_row <- exp_a_cis[metric_label == "holdout_n35_subspecies79_sensitivity"][1L]
+ci_pref91_row <- exp_a_cis[metric_label == "prefilter_n91_reliable_gt50_recall"][1L]
+boot_overall_row <- exp_a_boot[stratum == "Overall (n=91)"][1L]
+
+# Key Experiment B rows
+anib_clean_row <- exp_b_clean[grepl("Shredded", method)][1L]
+skani_clean_row <- exp_b_clean[grepl("skani ANI \\(log-div", method)][1L]
+p13533_discord_row <- exp_b_discord[grepl("P13533", pair_key)][1L]
+
+# Key Experiment C rows
+frag600_row <- exp_c_stress[perturbation_level == "600 contigs"][1L]
+incomp40_row <- exp_c_stress[perturbation_level == "40% dropped"][1L]
+contam15_row <- exp_c_stress[perturbation_level == "15% foreign DNA"][1L]
+mobile_micro_unpref <- exp_c_mobile[grepl("Micro", pair_tag) & grepl("50 kb", condition) & run_mode == "Unprefiltered"][1L]
+mobile_pseud_unpref <- exp_c_mobile[grepl("Pseudarth", pair_tag) & grepl("50 kb", condition) & run_mode == "Unprefiltered"][1L]
+
+# Key Experiment E rows
+laptop4_n64 <- exp_e_rss[profile_label == "Laptop_4core" & n_genomes == 64L][1L]
+laptop8_n64 <- exp_e_rss[profile_label == "Laptop_8core" & n_genomes == 64L][1L]
+laptop4_n128 <- exp_e_rss[profile_label == "Laptop_4core" & n_genomes == 128L][1L]
+work18_mb64 <- exp_e_rss[profile_label == "Workstation_18core" & track == "microbacterium_prefiltered" & n_genomes == 64L][1L]
+work18_mb128 <- exp_e_rss[profile_label == "Workstation_18core" & track == "microbacterium_prefiltered" & n_genomes == 128L][1L]
+work18_st64 <- exp_e_rss[profile_label == "Workstation_18core" & track == "streptomyces_prefiltered" & n_genomes == 64L][1L]
+
+# Per-genus summary
 build_canonical_key <- function(path_a, path_b) {
   stem_a <- sub("\\.(fna|fasta|fa)$", "", basename(path_a))
   stem_b <- sub("\\.(fna|fasta|fa)$", "", basename(path_b))
@@ -189,12 +243,12 @@ per_genus_table <- holdout_with_genus[, .(
   f2_mae_pp = sprintf("%.4f", mean(abs(dddh_f2_pct - ggdc_dddh_f2))),
   f2_max_pp = sprintf("%.4f", max(abs(dddh_f2_pct - ggdc_dddh_f2))),
   f2_bias_pp = sprintf("%+.4f", mean(dddh_f2_pct - ggdc_dddh_f2)),
-  ci_coverage = sprintf("%.1f%%", 100.0 * mean(ggdc_dddh_f2 >= dddh_f2_ci_low & ggdc_dddh_f2 <= dddh_f2_ci_high)),
+  within_bounds = sprintf("%d/%d", sum(ggdc_dddh_f2 >= dddh_f2_ci_low & ggdc_dddh_f2 <= dddh_f2_ci_high), .N),
   concordance_70 = sprintf("%d/%d", sum((dddh_f2_pct >= 70.0) == (ggdc_dddh_f2 >= 70.0)), .N),
   concordance_79 = sprintf("%d/%d", sum((dddh_f2_pct >= 79.0) == (ggdc_dddh_f2 >= 79.0)), .N)
 ), by = genus_hint][order(-n_pairs)]
 
-# Load scaling, RAM, parallel staging, and concurrency stress test data
+# Scaling, RAM, parallel staging, and concurrency stress test data
 scaling_table <- fread(build_repo_path("04_results/benchmarks/genome_scaling_2_to_128.tsv"))
 scaling_summary <- fromJSON(build_repo_path("04_results/benchmarks/genome_scaling_summary.json"))
 ram_table <- fread(build_repo_path("04_results/benchmarks/ram_optimization_comparison.tsv"))
@@ -213,7 +267,7 @@ staging_64_j18 <- staging_table[track == "microbacterium_prefiltered" & n_genome
 staging_128_j1 <- staging_table[track == "microbacterium_prefiltered" & n_genomes == 128L & jobs == 1L][1L]
 staging_128_j18 <- staging_table[track == "microbacterium_prefiltered" & n_genomes == 128L & jobs == 18L][1L]
 
-# Load real cohort manifests & OGRI artifact counts
+# Cohort manifests and OGRI artifact counts
 mb_manifest <- fromJSON(build_repo_path("04_results/cohorts/microbacterium/microbacterium_ava.manifest.json"))
 st_manifest <- fromJSON(build_repo_path("04_results/cohorts/streptomyces/streptomyces_ava.manifest.json"))
 fma12_hits <- fread(build_repo_path("04_results/cohorts/microbacterium/fma12_top_hits.tsv"))
@@ -222,8 +276,6 @@ skani_all <- fread(build_repo_path("04_results/cohorts/skani_all_895_genomes.tsv
 skani_all[, min_af := pmin(as.numeric(Align_fraction_ref), as.numeric(Align_fraction_query))]
 artifact_edges_total <- nrow(skani_all[ANI >= 95.0 & min_af < 10.0])
 artifact_edges_blocked <- nrow(skani_all[ANI >= 95.0 & min_af < 5.0])
-reliable_n56_total <- nrow(n56_benchmark_table[ggdc_dddh_f2 > 50.0 & local_mean_cov >= 0.05])
-reliable_n56_retained <- nrow(n56_benchmark_table[ggdc_dddh_f2 > 50.0 & local_mean_cov >= 0.05 & panel_skani_ani >= 80.0 & panel_skani_af_min >= 5.0])
 mobile_artifact_n56 <- n56_benchmark_table[grepl("GCA_003243975", query_fasta) | grepl("GCA_003243975", ref_fasta)][1L]
 
 fma12_top_row <- fma12_hits[status == "OK"][order(-dddh_f2_pct)][1L]
@@ -232,13 +284,12 @@ st_cluster_summary <- st_clusters[, .(
   cluster_size = .N,
   ncbi_count = sum(source_group != "streptomyces_isolate_fasta")
 ), by = cluster_id]
-st_ncbi_clades <- nrow(st_cluster_summary[ncbi_count > 0L])
 st_isolate_clades <- nrow(st_cluster_summary[ncbi_count == 0L])
 p5369_row <- holdout_comparison[(grepl("P5369", query_fasta) & grepl("P12468", ref_fasta)) | (grepl("P12468", query_fasta) & grepl("P5369", ref_fasta))][1L]
 p13533_low_row <- holdout_comparison[(grepl("P13533", query_fasta) & grepl("GCF_050156205", ref_fasta)) | (grepl("GCF_050156205", query_fasta) & grepl("P13533", ref_fasta))][1L]
 p13533_high_row <- holdout_comparison[(grepl("P13533", query_fasta) & grepl("UV294A", ref_fasta)) | (grepl("UV294A", query_fasta) & grepl("P13533", ref_fasta))][1L]
 
-# Exact GLM coefficients for Methods
+# Exact GLM coefficients
 f2_intercept <- model_asset$formulas$formula_two$coefficients$`(Intercept)`
 f2_slope <- model_asset$formulas$formula_two$coefficients$predictor_distance
 f2_v0 <- model_asset$formulas$formula_two$ci_envelope$coeff_v0
@@ -252,119 +303,145 @@ fig2_path <- build_repo_path("03_docs/figures/genome_scaling_figure.png")
 fig3_path <- build_repo_path("03_docs/figures/cohort_case_studies_figure.png")
 ```
 
+```{=latex}
+\linenumbers
+```
+
 # Abstract
 
-Digital DNA--DNA hybridization (dDDH) via Genome BLAST Distance Phylogeny (GBDP) Formula 2 ($d_4$) provides a genome-length-independent criterion for prokaryotic species (70%) and subspecies (79%) delineation. Although GGDC 3.0 and TYGS provide authoritative type-strain classification, web upload caps and external queues restrict all-vs-all screening of custom draft genome collections. We developed `dddh` (v0.1.0), a clean-room GBDP Formula 2 engine built around a dependency-free Rust core (`dddh-core`), a POSIX CLI, Nextflow DSL2 workflows, and optional R phylogenetic tools. Under `--preset ggdc3`, `dddh` streams reciprocal `blastn` alignments (`word_size=38`, `dust=no`) and resolves overlapping high-scoring segment pairs (HSPs) via query-only BTOP greedy-with-trimming. The Rust engine also performs deterministic HSP bootstrapping and native log-distance logistic calibration with Model confidence intervals, requiring zero R runtime dependencies. We benchmarked `dddh` against GGDC 3.0 across `r nrow(n56_benchmark_table)` calibration pairs and `r holdout_summary$matched_pairs` unseen external holdout pairs (four genera, `r sprintf("%.1f%%--%.1f%%", holdout_gc_min, holdout_gc_max)` G+C, zero refitting). Formula 2 mean absolute errors (MAEs) reached `r sprintf("%.4f", model_asset$formulas$formula_two$loo_cv_mae_pct)` percentage points (pp; LOO-CV) and `r sprintf("%.4f", holdout_f2$mae)` pp on the holdout (`r sprintf("%.4f", boundary_f2$mae)` pp across `r boundary_f2$n_pairs` pairs in the 60%--80% species boundary). Concordance reached 100.0% at both the 70% and 79% cutoffs ($\kappa = 1.0000$), with 100.0% empirical Model C.I. coverage. Parallel `makeblastdb` staging (`r sprintf("%.2fx", staging_128_j18$makedb_speedup_vs_j1)` faster), Longest-Processing-Time-first (LPT) scheduling, and streaming FASTA QC cut $N = 128$ *Streptomyces* Peak RSS by `r sprintf("%.1f%%", ram_st_128$rss_reduction_pct)` to `r sprintf("%.1f", ram_st_128$peak_rss_after_mb)` MB. Two-dimensional `skani` prefiltering accelerated 128-genome runs up to `r sprintf("%.2fx", mb_unpref_128$wall_clock_sec / mb_pref_128$wall_clock_sec)` while blocking mobile-element artifacts. Thus, `dddh` enables fast, reproducible cohort-scale dDDH screening locally before confirmatory TYGS or GGDC validation.
+Digital DNA--DNA hybridization (dDDH) via Genome BLAST Distance Phylogeny (GBDP) Formula 2 ($d_4$) provides a genome-length-independent criterion for prokaryotic species (70%) and subspecies (79%) delineation. Although GGDC 3.0 and TYGS offer authoritative web classification against curated type strains, upload caps (75 references per query) prevent automated local all-vs-all screening of custom draft genome collections. We built `dddh` (v0.1.0), an independent GBDP Formula 2 framework combining a standard-library-only Rust core (`dddh-core`, zero third-party Cargo crates), a POSIX CLI, Nextflow DSL2 workflows, and optional R phylogenetic tools. Under `--preset ggdc3`, `dddh` streams reciprocal `blastn` alignments (`word_size=38`, `dust=no`) and resolves overlapping high-scoring segment pairs (HSPs) via query-only BTOP greedy-with-trimming. Native Rust calibration emits Formula 1--3 dDDH, GGDC-calibrated model confidence intervals, and HSP bootstrap intervals requiring only `blastn` and `skani` at runtime (no R). We benchmarked `dddh` against GGDC 3.0 across 56 calibration pairs and 35 pre-specified external holdout pairs (frozen before upload; four genera; 30.9%--71.5% G+C; zero refitting). Formula 2 mean absolute errors (MAEs) reached `r sprintf("%.4f", frozen_form_row$n56_loo_pair_mae_pp)` percentage points (pp; LOO-CV), `r sprintf("%.4f", frozen_form_row$n56_loo_hub_mae_pp)` pp (leave-one-hub-out CV), and `r sprintf("%.4f", holdout_f2$mae)` pp on the holdout (`r sprintf("%.4f", boundary_f2$mae)` pp across 11 pairs in 60%--80%). Across all 91 pairs, `dddh` ran `r sprintf("%.1fx", exp_b_summary$dddh_speedup_over_anib)` faster than 1,020-bp shredded ANIb (`r sprintf("%.1f", exp_b_summary$dddh_wall_sec_91_pairs)` s vs. `r sprintf("%.1f", exp_b_summary$anib_wall_sec_91_pairs)` s). Holdout error stayed `r sprintf("%.1fx", anib_clean_row$holdout_n35_mae_pp / holdout_f2$mae)` lower than ANIb and `r sprintf("%.1fx", skani_clean_row$holdout_n35_mae_pp / holdout_f2$mae)` lower than calibrated `skani` ANI. Formula 2 resisted 600-contig fragmentation, 40% genome deletion, and 15% foreign DNA with zero species-call flips (0/48). Two-dimensional `skani` prefiltering blocked 50 kb shared-plasmid artifacts and ran 128 *Microbacterium* genomes (8,128 pairs) in `r sprintf("%.1f", laptop4_n128$wall_clock_sec / 60)` min on 4 cores (`r sprintf("%.2f", laptop4_n128$tree_aggregate_peak_rss_mb / 1024)` GiB whole-tree RAM). Thus, `dddh` brings reproducible, GGDC 3.0-calibrated dDDH triage to laptops and servers before confirmatory TYGS or GGDC validation.
 
 # Impact Statement
 
-Prokaryotic genome projects routinely generate dozens to hundreds of draft assemblies requiring rapid all-vs-all species delimitation before formal validation. Existing local heuristics rely on fragmented-window ANIb or uncalibrated identity metrics that diverge from GBDP Formula 2 dDDH. Meanwhile, web-based GGDC 3.0 and TYGS platforms cannot run natively inside automated HPC pipelines. `dddh` provides an open-source, dependency-free Rust GBDP Formula 2 engine with verified GGDC 3.0 parity. Across unseen multi-genus pairs, it reproduces GGDC 3.0 point estimates, Model confidence intervals, and 70%/79% boundaries within 0.06 percentage points. Calibrated execution requires zero R dependencies and stays below 1 GB RAM at 8,128 pairs. Two-dimensional `skani` prefiltering also intercepts high-identity mobile-element artifacts, enabling reproducible cohort-scale screening on laptops and clusters while deferring formal nomenclature to TYGS and GGDC.
+Routine bacterial sequencing projects generate dozens to hundreds of draft assemblies requiring rapid all-vs-all species delimitation before formal nomenclature. Existing local heuristics rely on shredded 1 kb ANIb or uncalibrated identity sketchers that diverge from GBDP Formula 2 across species boundaries. Meanwhile, web-based GGDC 3.0 and TYGS services cap batch sizes and cannot run inside offline pipelines. `dddh` provides an open-source, standard-library-only Rust GBDP Formula 2 engine with verified empirical agreement against GGDC 3.0. Across unseen multi-genus pairs, it reproduces GGDC 3.0 point estimates and model confidence bounds within 0.06--0.21 percentage points, outperforming shredded ANIb in speed (20-fold) and accuracy (8-fold) with zero R runtime dependency. Bounded streaming memory and two-dimensional `skani` guardrails enable 128-genome screening on a 4-core laptop under 0.7 GiB total process-tree RAM before confirmatory TYGS or GGDC submission.
 
 # Data Summary
 
-- **Source code and documentation:** `https://github.com/kadutrufen/dDDH` (MIT License, v0.1.0; archived on Zenodo at DOI `10.5281/zenodo.25193380`).
-- **Bioconda packaging:** Self-contained zero-R recipe (`meta.yaml` and `build.sh` under `05_admin/bioconda/`), verified continuously via GitHub Actions CI.
-- **Tracked calibration and external holdout datasets (`01_data/ggdc_benchmark/`):**
-  - Calibration panel ($n = 56$) manifest and official GGDC 3.0 ground truth: `milestone2_n56_manifest.tsv` and `milestone2_n56_ggdc_filled.tsv`.
-  - Pre-registered external holdout ($n = 35$) manifest, frozen local predictions, and official GGDC 3.0 ground truth: `holdout_external_manifest.tsv`, `holdout_external_local_predictions.tsv`, and `holdout_external_ggdc_filled.tsv`.
-  - Embedded calibration asset: `ggdc3_calibrated_n56.json` in `02_scripts/core_rust/assets/` (SHA-256 synchronized with `02_scripts/R/models/`).
-- **Bacterial cohorts evaluated:** `r mb_manifest$summary$unique_genomes` *Microbacterium* assemblies (14,878 pairs) including *Microbacterium* sp. FMA12, `r st_manifest$summary$unique_genomes` Antarctic and reference *Streptomyces* assemblies (4,851 pairs), and an 895-genome bacterial collection (`r format(nrow(skani_all), big.mark=",")` `skani` edges) for artifact profiling.
+- **Source code and archival release:** Repository `dDDH` (CLI command `dddh`) is available under the MIT License at `https://github.com/kadutrufen/dDDH`. Release `v0.1.0` is archived on Zenodo at Version DOI `10.5281/zenodo.25193381` (Concept DOI representing all versions: `10.5281/zenodo.25193380`).
+- **Bioconda packaging and CI:** A zero-R Bioconda recipe (`05_admin/bioconda/meta.yaml` and `build.sh`, requiring only `blast >=2.12` and `skani >=0.3`) is verified continuously via GitHub Actions CI.
+- **Tracked calibration and pre-specified external holdout datasets (`01_data/ggdc_benchmark/`):**
+  - Calibration panel ($n = 56$ pairs, `r exp_a_summary$n56_unique_genomes` unique genomes): `milestone2_n56_manifest.tsv` and `milestone2_n56_ggdc_filled.tsv`.
+  - Pre-specified external holdout ($n = 35$ pairs, `r exp_a_summary$holdout_unique_genomes` unique genomes): `holdout_external_manifest.tsv`, frozen predictions `holdout_external_local_predictions.tsv` (committed in Git commit `befb564` on 2026-12-10 15:07 +0100, 14--16 min before GGDC 3.0 upload), and official returned ground truth `holdout_external_ggdc_filled.tsv`.
+  - Embedded calibration asset: `02_scripts/core_rust/assets/ggdc3_calibrated_n56.json` (SHA-256 synchronized with `02_scripts/R/models/`).
+- **Bacterial cohorts and Supplementary Information:** `r mb_manifest$summary$unique_genomes` *Microbacterium* assemblies (14,878 pairs) including *Microbacterium* sp. FMA12, `r st_manifest$summary$unique_genomes` Antarctic and reference *Streptomyces* assemblies (4,851 pairs), and an 895-genome bacterial collection (`r format(nrow(skani_all), big.mark=",")` `skani` edges out of `r format(exp_d_summary$total_possible_895_pairs, big.mark=",")` possible pairs). Complete 91-pair data, nine-profile ablations, grouped cross-validation, baseline and stress-test tables, process-tree memory profiles, and Supplementary Figure S1 are provided in the compiled Supplementary Information (`Tables S1--S5`).
 
 # Introduction
 
-Accurate genome-based species delimitation underpins modern prokaryotic systematics, ecological genomics, and industrial strain discovery. Following the 1987 Ad Hoc Committee standard linking bacterial species to 70% wet-lab DNA--DNA hybridization (DDH) [@wayne1987], overall genome relatedness indices (OGRIs) replaced labor-intensive laboratory hybridizations [@richter2009; @chun2018; @riesco2024]. Two complementary OGRI families now guide genomic taxonomy. Average nucleotide identity (ANI) provides fast comparison via FastANI [@jain2018] or sparse chaining in `skani` [@shaw2023]. In parallel, digital DNA--DNA hybridization (dDDH) uses Genome BLAST Distance Phylogeny (GBDP) intergenomic distances [@henz2005; @auch2010a; @auch2010b; @meierkolthoff2013].
+Accurate genome-based species delimitation underpins prokaryotic systematics, ecological genomics, and industrial strain discovery. Following the 1987 standard linking bacterial species to 70% wet-lab DNA--DNA hybridization (DDH) [@wayne1987], overall genome relatedness indices (OGRIs) replaced laboratory hybridizations [@richter2009; @chun2018; @riesco2024]. Two complementary OGRI families now guide genomic taxonomy. Average nucleotide identity (ANI) enables rapid pairwise comparison via shredded BLAST (ANIb) [@richter2009], FastANI [@jain2018], or sparse chaining in `skani` [@shaw2023]. In parallel, digital DNA--DNA hybridization (dDDH) relies on Genome BLAST Distance Phylogeny (GBDP) intergenomic distances [@henz2005; @auch2010a; @auch2010b; @meierkolthoff2013].
 
-GBDP dDDH retains three methodological properties prized in current taxonomic standards [@chun2018; @riesco2024]. First, Formula 2 ($d_4$) measures sequence divergence strictly within trimmed reciprocal HSPs, leaving $d_4$ independent of genome length and resilient to draft incompleteness [@meierkolthoff2013]. Second, empirical generalized linear models (GLMs) map distances onto the DDH percentage scale with Model confidence intervals and posterior probabilities for the 70% and 79% cutoffs [@meierkolthoff2013]. These estimates pair with the $|\Delta\text{G+C}| \le 1\%$ species rule [@meierkolthoff2014]. Third, full-contig reciprocal alignments avoid the boundary distortion introduced by shredding draft assemblies into 1,000--1,020 bp sliding windows in legacy ANIb workflows.
+GBDP dDDH offers three properties prized in taxonomic standards [@chun2018; @riesco2024]. First, Formula 2 ($d_4$) measures sequence divergence strictly within trimmed reciprocal high-scoring segment pairs (HSPs), making $d_4$ independent of genome length and tolerant of incomplete draft assemblies [@meierkolthoff2013]. Second, empirical generalized linear models (GLMs) map distances onto the DDH percentage scale with model confidence intervals and posterior probabilities for the 70% species and 79% subspecies cutoffs [@meierkolthoff2013], paired with the $|\Delta\text{G+C}| \le 1\%$ rule [@meierkolthoff2014]. Third, full-contig reciprocal alignments avoid the boundary artifacts of shredding draft assemblies into 1,020-bp fragments in legacy ANIb workflows.
 
-The DSMZ Genome-to-Genome Distance Calculator (GGDC 3.0) and Type (Strain) Genome Server (TYGS), coupled with LPSN, provide authoritative web classification against curated type strains [@meierkolthoff2019; @meierkolthoff2022; @freese2026]. However, routine sequencing projects frequently screen dozens to hundreds of environmental isolates against custom internal panels before selecting candidates for formal nomenclature. Submitting all-vs-all $N(N-1)/2$ matrices through web upload limits (75 references per star query) creates manual bottlenecks and prevents integration into Nextflow HPC workflows [@ditommaso2017]. In addition, unguarded Formula 2 or ANI screening can inflate relatedness when unrelated genomes share a short mobile element across $<2\%$ coverage unless aligned-fraction (AF) checks intervene.
+The DSMZ Genome-to-Genome Distance Calculator (GGDC 3.0) and Type (Strain) Genome Server (TYGS), linked to LPSN, provide authoritative classification against curated type strains [@meierkolthoff2019; @meierkolthoff2022; @freese2026]. However, routine sequencing projects frequently screen dozens to hundreds of environmental isolates against custom internal panels before formal validation. Although small 4--14 genome star queries return from GGDC 3.0 in 5--13 min, its 75-reference submission limit requires $N - 1$ separate manual uploads for an $N$-genome all-vs-all matrix and prevents automated integration into Nextflow pipelines [@ditommaso2017]. Moreover, unguarded Formula 2 or ANI screening inflates relatedness whenever unrelated genomes share a short conserved mobile element across $<2\%$ coverage unless aligned-fraction (AF) checks intervene.
 
-No open-source, cluster-ready GBDP Formula 2 engine has combined verified GGDC 3.0 parity, zero-R calibrated execution, bounded workstation memory, and automated two-dimensional artifact guardrails. We built `dddh` to close this gap. We detail its GBDP algorithm, native calibration, bounded-memory Rust engine, and 2D `skani` prefiltering. We then validate its accuracy, scaling, concurrency, and biological performance across calibrated, strictly out-of-sample, and real cohort benchmarks.
+Although DSMZ maintains authoritative GBDP web services and internal HPC tools, no open-source local engine currently unifies verified GGDC 3.0 agreement, zero-R calibration, bounded memory, and automated 2D artifact guardrails to our knowledge. We developed `dddh` to close this gap. Below, we detail its independent GBDP implementation, native calibration, streaming Rust architecture, and 2D `skani` guardrails, then evaluate its empirical agreement, baseline performance, in-silico stress resilience, whole-tree memory scaling, and biological utility.
 
 # Methods
 
 ## Whole-genome GBDP distances and overlap resolution
 
-For each unordered genome pair $(A, B)$, `dddh-core` parses input FASTA files into canonical uppercase nucleotide sequences (A, C, G, T, N) and computes a contig-order-invariant SHA-256 digest from sorted per-contig hashes and lengths. Ordering $(A, B)$ by canonical digest produces a symmetric pair identifier that combines both genome hashes with a parameter digest. This ordering enforces exact input-order symmetry ($d(A,B) = d(B,A)$) and complete invariance to contig permutation, header renaming, and line wrapping ($d(X, \text{reorder}(X)) = 0$).
+`dddh` (v0.1.0; compiled with `rustc 1.97.1`) is an independent clean-room GBDP implementation built solely from published GBDP equations and procedures [@henz2005; @auch2010a; @auch2010b; @meierkolthoff2013] without inspecting proprietary GGDC source code. Its logistic calibration curves are fitted empirically to GGDC 3.0 outputs. For each unordered genome pair $(A, B)$, `dddh-core` streams plain or gzipped FASTA files and validates all 15 IUPAC nucleotide codes (`A, C, G, T, R, Y, K, M, S, W, B, D, H, V, N`). Non-IUPAC bytes (such as protein files) fail immediately, while valid symbols are uppercased and preserved verbatim in canonical staged assemblies. A contig-order-invariant SHA-256 digest is computed from sorted per-contig hashes and lengths. Ordering $(A, B)$ by canonical digest enforces exact input-order symmetry ($d(A,B) = d(B,A)$) and invariance to contig permutation, header renaming, and line wrapping ($d(X, \text{reorder}(X)) = 0$).
 
-Reciprocal whole-genome alignments ($A \to B$ and $B \to A$) execute through NCBI `BLAST+` (`blastn` $\ge 2.12$) [@camacho2009] or optionally `MUMmer4` (`nucmer --maxmatch` via `--engine nucmer`) [@marcais2018]. Under the validated `--preset ggdc3` configuration (`-task blastn -evalue 10 -word_size 38 -dust no -soft_masking false -max_target_seqs 100000`), `blastn` streams tabular columns and BTOP strings over a Unix pipe directly into Rust. No intermediate alignment files are written to disk.
+Reciprocal whole-genome alignments ($A \to B$ and $B \to A$) run via NCBI `BLAST+` (`blastn` / `makeblastdb 2.16.0+`, requiring $\ge 2.12$) [@camacho2009] or optionally `MUMmer4` (`nucmer 4.0.1 --maxmatch` via `--engine nucmer`) [@marcais2018]. Under `--preset ggdc3` (`-task blastn -evalue 10 -word_size 38 -dust no -soft_masking false -max_target_seqs 100000`), `blastn` streams tabular columns and BTOP strings over a Unix pipe directly into Rust. No raw alignment files are written to disk.
 
-Each alignment direction undergoes greedy-with-trimming overlap exclusion [@henz2005; @auch2010a; @auch2010b]. HSPs sort in descending bit-score order with deterministic coordinate tie-breakers. Under `--trim-mode btop_query_only`, accepted intervals track query contig coordinates. Overlapping segments of lower-scoring HSPs are clipped base-by-base from the BTOP string to obtain exact trimmed identities $I_{AB}$ and alignment-column lengths $H_{AB}$ (`--hsp-len-metric aln_len`). Three alternative resolution modes (dual-coordinate BTOP trimming, proportional interval trimming for `nucmer`, and greedy dropping) remain selectable for profiling. With genome lengths $L_A$ and $L_B$ and reciprocal sums $H = H_{AB} + H_{BA}$ and $I = I_{AB} + I_{BA}$, `dddh-core` computes the three GBDP distances [@auch2010a; @meierkolthoff2013]:
+Each directional stream undergoes greedy-with-trimming overlap resolution [@henz2005; @auch2010a; @auch2010b]. HSPs sort descending by bit score with deterministic coordinate tie-breakers. Under `--trim-mode btop_query_only`, accepted intervals track query contig coordinates. Overlapping segments of lower-scoring HSPs are clipped base-by-base from the BTOP string to yield exact trimmed identities $I_{AB}$ and alignment-column lengths $H_{AB}$ (`--hsp-len-metric aln_len`). Three alternative resolution modes (dual query--subject BTOP trimming, proportional interval trimming for `nucmer`, and greedy dropping without trimming) remain selectable for ablation benchmarking. With total valid nucleotide lengths $L_A$ and $L_B$ and reciprocal sums $H = H_{AB} + H_{BA}$ and $I = I_{AB} + I_{BA}$, `dddh-core` computes the three GBDP distances [@auch2010a; @meierkolthoff2013]:
 
 $$d_0 = 1 - \frac{H}{L_A + L_B}, \qquad d_4 = 1 - \frac{I}{H}, \qquad d_6 = 1 - \frac{I}{L_A + L_B}.$$
 
-Genomic G+C difference is calculated directly from canonical A/C/G/T counts as $|\Delta\text{G+C}| = |\text{GC}_A - \text{GC}_B|$ in percentage points [@meierkolthoff2014]. Nonparametric HSP bootstrapping (`--bootstrap 100`) resamples trimmed HSPs with replacement via a pair-seeded `SplitMix64` generator. This procedure yields empirical 95% intervals and standard deviations for $d_0$, $d_4$, and $d_6$.
+Genomic G+C content uses unambiguous `A, C, G, T` bases alone, yielding $|\Delta\text{G+C}| = |\text{GC}_A - \text{GC}_B|$ in percentage points [@meierkolthoff2014]. Nonparametric HSP bootstrapping (`--bootstrap 100`) resamples pooled trimmed HSPs with replacement using a pair-seeded `SplitMix64` generator, producing empirical 95% within-pair sampling intervals and standard deviations for $d_0$, $d_4$, and $d_6$.
 
 ## Calibration against GGDC 3.0 and native zero-R inference
 
-We fitted binomial-logit GLMs across `r nrow(n56_benchmark_table)` bacterial genome pairs evaluated on DSMZ GGDC 3.0. These models map local GBDP distances onto GGDC 3.0 dDDH percentages, Model confidence intervals, and $\text{Prob}(\text{DDH} \ge 70\%)$. Because GGDC 3.0 exhibits sharp curvature as $d_4 \to 0$, transforming distance via $x = \ln(d + 10^{-6})$ outperformed linear-distance predictors:
+We fitted binomial-logit GLMs across 56 bacterial pairs evaluated on DSMZ GGDC 3.0 (`r exp_a_summary$n56_unique_genomes` unique genomes across five groups spanning *Streptomyces*, *Pseudomonas*, *Rhodoglobus*, *Rhodococcus*, *Burkholderiaceae*, *Argonema*, and one cross-genus MAG pair; Table S3a). Because GGDC 3.0 Formula 2 exhibits sharp curvature as $d_4 \to 0$, transforming distance via $x = \ln(\max(d, 10^{-6}))$ outperformed linear-distance predictors:
 
-$$\widehat{\text{dDDH}}(d) = 100 \cdot \sigma\left(\beta_0 + \beta_1 \ln(d + 10^{-6})\right), \qquad \sigma(\eta) = \frac{1}{1 + e^{-\eta}}.$$
+$$\widehat{\text{dDDH}}(d) = 100 \cdot \sigma\left(\beta_0 + \beta_1 \ln(\max(d, 10^{-6}))\right), \qquad \sigma(\eta) = \frac{1}{1 + e^{-\eta}}.$$
 
-For Formula 2 ($d_4$), the frozen model yields $\beta_0 = `r sprintf("%.6f", f2_intercept)`$ and $\beta_1 = `r sprintf("%.6f", f2_slope)`$, with parallel log-distance fits for Formula 1 ($d_0$) and Formula 3 ($d_6$). To reproduce GGDC 3.0 Model confidence intervals without bundling training matrices, we computed each pair's logit-scale half-width $h_i = \frac{1}{2}[\text{logit}(\text{CI}_{\text{high},i}/100) - \text{logit}(\text{CI}_{\text{low},i}/100)]$. We then fitted a quadratic variance envelope in $x = \ln(d + 10^{-6})$:
+Exact boundary physics enforce $\widehat{\text{dDDH}}(0) = 100\%$ and $\widehat{\text{dDDH}}(1) = 0\%$. For Formula 2 ($d_4$), the frozen model yields $\beta_0 = `r sprintf("%.6f", f2_intercept)`$ and $\beta_1 = `r sprintf("%.6f", f2_slope)`$, with parallel log-distance fits for Formula 1 ($d_0$) and Formula 3 ($d_6$). To reproduce GGDC 3.0 model confidence intervals without bundling training data, we extracted each pair's logit-scale half-width $h_i$:
 
-$$\hat{h}(d) = \sqrt{\max\left(10^{-12},\; v_0 + v_1 x + v_2 x^2\right)}.$$
+$$h_i = \frac{1}{2}\left[\text{logit}\left(\frac{\text{CI}_{\text{high},i}}{100}\right) - \text{logit}\left(\frac{\text{CI}_{\text{low},i}}{100}\right)\right], \qquad \hat{h}(d) = \sqrt{\max\left(10^{-8},\; v_0 + v_1 x + v_2 x^2\right)}.$$
 
-Confidence bounds follow $\text{CI}_{\text{low/high}}(d) = 100 \cdot \sigma(\hat{\eta}(d) \mp \hat{h}(d))$, with frozen Formula 2 parameters $v_0 = `r sprintf("%.6f", f2_v0)`$, $v_1 = `r sprintf("%.6f", f2_v1)`$, and $v_2 = `r sprintf("%.6f", f2_v2)`$. The posterior probability $\text{Prob}(\text{DDH} \ge 70\%)$ uses a linear-distance logistic link $\widehat{P}_{70}(d_4) = 100 \cdot \sigma(\gamma_0 + \gamma_1 d_4)$ ($\gamma_0 = `r sprintf("%.6f", p70_intercept)`$, $\gamma_1 = `r sprintf("%.6f", p70_slope)`$). All fitted parameters compile directly into `dddh-core`, enabling calibrated execution (`--calibrate`) across `dddh pair`, `dddh query`, `dddh batch`, and `dddh all-vs-all` with zero R runtime dependency.
+Predicted GGDC-calibrated model confidence bounds follow $\text{CI}_{\text{low/high}}(d) = 100 \cdot \sigma(\hat{\eta}(d) \mp \hat{h}(d))$, with frozen Formula 2 parameters $v_0 = `r sprintf("%.6f", f2_v0)`$, $v_1 = `r sprintf("%.6f", f2_v1)`$, and $v_2 = `r sprintf("%.6f", f2_v2)`$. Because GGDC model intervals reflect empirical wet-lab DDH vs. GBDP regression dispersion rather than within-pair alignment noise, we report both GGDC-calibrated model C.I.s and narrower within-pair HSP bootstrap intervals separately. Posterior $\text{Prob}(\text{DDH} \ge 70\%)$ uses a linear-distance logistic link $\widehat{P}_{70}(d_4) = 100 \cdot \sigma(\gamma_0 + \gamma_1 d_4)$ ($\gamma_0 = `r sprintf("%.6f", p70_intercept)`$, $\gamma_1 = `r sprintf("%.6f", p70_slope)`$). All coefficients compile natively into `dddh-core`, enabling calibrated execution (`--calibrate`) with zero R runtime dependency.
 
 ## Bounded-memory Rust engine, scheduling, and 2D prefiltering
 
-`dddh-core` compiles against the Rust standard library alone with zero external Cargo crates, simplifying reproducible builds and Bioconda packaging [@gruning2018]. Four systems mechanisms govern throughput, memory footprint, and biological safety:
+`dddh-core` compiles solely against the Rust standard library (zero third-party Cargo crates), requiring only `blastn` and `skani` at runtime for clean Bioconda packaging [@gruning2018]. Four systems mechanisms control throughput, memory footprint, and biological safety:
 
-1. **Streaming FASTA QC and on-demand staging:** During initial input scanning, `dddh-core` streams FASTA files incrementally and stores only compact genome metadata (SHA-256 digests, lengths, contig counts, N50, and G+C content). Canonical FASTA files and BLAST databases are materialized only for unique genomes surviving prefiltering, and each worker frees sequence buffers immediately after indexing. Parent memory therefore remains bounded at $O(\text{jobs} \times \text{single-genome size})$ rather than scaling linearly with cohort size $N$.
-2. **Parallel atomic database staging and caching:** Surviving unique genomes are indexed concurrently by `makeblastdb` across a bounded worker pool (`--jobs`). Temporary staging directories and pair JSON cache entries commit via atomic POSIX directory renames with completion markers, supporting lock-free cache sharing across concurrent HPC tasks.
-3. **Longest-Processing-Time-first (LPT) scheduling:** Surviving alignment pairs sort descending by summed genome length ($L_A + L_B$), then maximum genome length, then pair identifier ascending. LPT dispatch prevents large-genome stragglers from idling worker cores near run completion, while output TSV rows reassemble in deterministic caller order regardless of `--jobs`.
-4. **Two-dimensional `skani` prefiltering and QC flags:** When `--prefilter-ani`, `--prefilter-af`, or `--ani` is active, `dddh-core` invokes `skani triangle` [@shaw2023] once across all unique genomes. Pairs failing ANI or minimum aligned-fraction ($\min(\text{AF}_A, \text{AF}_B)$) thresholds are recorded immediately with explicit prefilter statuses without launching `blastn`. Regardless of prefiltering, `dddh-core` emits diagnostic quality-control flags (`LOW_COVERAGE_D4_UNRELIABLE` for mean coverage $< 5\%$, `SKANI_HIGH_ANI_LOW_AF` for $\text{ANI} \ge 95\%$ and minimum $\text{AF} < 10\%$, `DELTA_GC_GT_1PCT`, and `SIZE_ASYMMETRY_GT_2X`) without altering raw distances. Optional R utilities synchronize SQLite/Parquet caches and construct FastME 2.0 phylogenies [@lefort2015; @paradis2019] while masking low-coverage ($< 5\%$) $d_4$ values to $1.0$ by default.
+1. **Streaming FASTA QC and on-demand staging:** Initial FASTA scanning hashes contigs line-by-line and retains only compact metadata in RAM (zero sequence byte buffers retained). Canonical FASTAs and BLAST databases materialize only for unique genomes surviving prefiltering, and each worker frees sequence buffers immediately after indexing.
+2. **Parallel atomic database staging and caching:** Surviving unique genomes index concurrently via `makeblastdb` across a bounded worker pool (`--jobs`). Staging directories and JSON pair caches commit via atomic POSIX directory renames with completion markers, supporting lock-free shared caches across concurrent Nextflow jobs (`Nextflow 26.10.7`).
+3. **Longest-Processing-Time-first (LPT) scheduling:** Surviving alignment pairs dispatch descending by summed genome length ($L_A + L_B$), then maximum genome length, then pair identifier ascending. LPT dispatch prevents large-genome stragglers from idling worker cores, while TSV rows reassemble in deterministic caller order regardless of `--jobs`.
+4. **Two-dimensional `skani` prefiltering, QC flags, and downstream phylogenetics:** When `--prefilter-ani`, `--prefilter-af`, or `--ani` is active, `dddh-core` invokes `skani 0.3.2 triangle` [@shaw2023] once across unique genomes. Pairs below either ANI or minimum aligned-fraction ($\min(\text{AF}_A, \text{AF}_B)$) thresholds skip `blastn` and record explicit prefilter statuses. Regardless of prefiltering, `dddh-core` emits diagnostic flags (`LOW_COVERAGE_D4_UNRELIABLE` for mean HSP coverage $< 5\%$, `SKANI_HIGH_ANI_LOW_AF` for $\text{ANI} \ge 95\%$ and minimum $\text{AF} < 10\%$, `DELTA_GC_GT_1PCT`, and `SIZE_ASYMMETRY_GT_2X`) without altering raw distances. Optional R utilities (`R 4.5.3`, `ape 5.8.1`) sync SQLite/Parquet caches, cluster species via average-linkage hierarchical clustering at calibrated $d_4 = 0.0364$, and build FastME 2.0 balanced minimum evolution trees [@lefort2015; @paradis2019] while masking low-coverage ($< 5\%$) $d_4$ values to $1.0$ by default. Nextflow profiles include local, SLURM, and MetaCentrum PBS Pro configurations; local execution was verified directly, while live multi-node PBS Pro submission was deferred during scheduled cluster maintenance.
 
-## Validation, external holdout, and scaling design
+## Validation, baseline, stress-test, and scaling protocols
 
-Validation followed pre-registered acceptance thresholds. Primary targets required $d_4$ Pearson $r \ge 0.999$, $d_4$ MAE $\le 0.002$, and Formula 2 dDDH MAE $\le 1.0$ pp. Agreement targets required 95% Bland--Altman LoA within $\pm 2.5$ pp and $\ge 98\%$ concordance at the 70% non-grey and 79% cutoffs.
+Pre-specified acceptance thresholds required $d_4$ Pearson $r \ge 0.999$, $d_4$ MAE $\le 0.002$, Formula 2 dDDH MAE $\le 1.0$ pp, and 95% Bland--Altman LoA within $\pm 2.5$ pp. Classification targets required $\ge 98\%$ concordance at the 79% cutoff and 70% non-grey cutoff ($< 65\%$ or $> 75\%$ on $n = 56$; $< 67\%$ or $> 73\%$ on $n = 35$).
 
-- **Calibration and parameter sweep ($n = 56$):** Eight alignment, word-size (28, 38, 46), masking, length-metric, and trimming profiles ran across `r nrow(n56_benchmark_table)` bacterial pairs (25.4%--99.4% GGDC 3.0 dDDH). Leave-one-out cross-validation (LOO-CV) then assessed logistic calibration and Model C.I. envelopes.
-- **Pre-registered zero-refit external holdout ($n = 35$):** We selected `r holdout_summary$matched_pairs` unseen pairs (`r holdout_unique_genomes` genomes, four genera, `r sprintf("%.2f%%--%.2f%%", holdout_gc_min, holdout_gc_max)` G+C) with zero training overlap. Five star hubs spanned *Streptomyces*, *Pseudarthrobacter*, *Microbacterium*, and *Clostridium*, enriching the 60%--80% species boundary (`r boundary_f2$n_pairs` pairs). Native Rust predictions were frozen before GGDC 3.0 submission and scored strictly out-of-sample with zero refitting.
-- **Scaling, memory, and concurrency benchmarks:** Local benchmarks ran on a 20-core Linux workstation (Intel Core Ultra 7 255HX, 122 GiB RAM) at `--jobs 18` with one thread per `blastn` and caching disabled. Nested $N = 2 \to 128$ ladders (1 to 8,128 pairs) ran across four tracks under `/usr/bin/time -v`. Tracks covered prefiltered and all-pairs runs for *Microbacterium* (~3.5 Mb; $\text{ANI} \ge 80\%$, $\text{AF} \ge 5\%$) and *Streptomyces* (~8.3 Mb; $\text{ANI} \ge 85\%$, $\text{AF} \ge 5\%$). Parallel `makeblastdb` speedup (one vs. 18 workers) and pre- vs. post-streaming Peak RSS used identical settings. Multi-process cache safety ran in a 50-batch Nextflow DSL2 stress test (200 evaluations across 55 unique pairs, 20 concurrent forks).
+- **Calibration audit and grouped cross-validation ($n = 56$):** Nine alignment, word-size (28, 38, 46), masking, length-metric, and four-mode overlap trimming profiles (including `greedy_drop`) ran across 56 GGDC 3.0 pairs (25.4%--99.4% F2 dDDH). Because star hubs share query genomes, we audited pair-dependence robustness using leave-one-pair-out, leave-one-hub-out (five groups), and leave-one-genus-out cross-validation alongside quasi-binomial, Beta regression (exact maximum likelihood), linear-logit, and natural cubic spline ($df = 3$) alternatives, plus 1,000-replicate coefficient bootstraps.
+- **Pre-specified zero-refit external holdout ($n = 35$):** Five unseen star hubs (`r exp_a_summary$holdout_unique_genomes` genomes, four genera, `r sprintf("%.2f%%--%.2f%%", holdout_gc_min, holdout_gc_max)` G+C, `r sprintf("%.1f%%--%.1f%%", holdout_dddh_min, holdout_dddh_max)` GGDC F2 dDDH) were curated with zero pair overlap against calibration (`r exp_a_summary$holdout_both_genomes_unseen_pairs`/35 pairs had both genomes unseen; `r exp_a_summary$holdout_unseen_genus_pairs`/35 came from three entirely unseen genera) and enriched across 60%--80% (`r boundary_f2$n_pairs` pairs). Native Rust predictions were frozen in Git commit `befb564` before GGDC 3.0 submission and scored strictly out-of-sample with exact 95% Clopper--Pearson and Wilson confidence intervals for all proportions.
+- **Head-to-head OGRI baselines ($n = 91$):** Across the identical 91 pairs (18 workers, uncached), we benchmarked `dddh` against (i) calibrated `skani 0.3.2` ANI and (ii) reciprocal 1,020-bp shredded ANIb (`blastn -task blastn -xdrop_gap_final 150 -dust no -evalue 1e-15`, best HSP per fragment with $\ge 30\%$ identity and $\ge 70\%$ fragment coverage) [@richter2009]. To avoid penalizing baseline regressions with the single 1.55%-coverage MAG artifact in $n = 56$, we report baseline GLMs trained charitably on the 55 reliable calibration pairs (full $n = 56$ fits in Table S4) alongside standard 95% and 96% ANI species thresholds.
+- **In-silico draft-quality and mobile-element stress tests:** Six validated congeneric pairs spanning 41%--87% dDDH across four genera underwent deterministic query perturbations (fragmentation into 100, 300, and 600 contigs; random deletion of 10%, 25%, and 40% of bases; spike-in of 5% and 15% unrelated bacterial DNA; 48 perturbed runs). Two unrelated cross-phylum pairs (*Microbacterium* vs. *Clostridium*; *Pseudarthrobacter* vs. *Pseudomonas*) additionally received an identical 50 kb plasmid contig (~1.1%--1.2% coverage) in both genomes to test unguarded Formula 2 inflation versus QC flagging and 2D prefiltering.
+- **Scaling, whole-process-tree RAM, and concurrency:** Benchmarks ran on a 20-core Linux workstation (Intel Core Ultra 7 255HX, 122 GiB RAM) with one thread per `blastn` and caching disabled. Nested $N = 2 \to 128$ ladders (1 to 8,128 pairs) ran across four tracks at `--jobs 18` under `/usr/bin/time -v` (single-process maximum RSS). To quantify multi-worker memory directly, a `/proc` sampler recorded simultaneous whole-process-tree aggregate Peak RSS (`dddh-core` parent plus all concurrent `blastn`, `makeblastdb`, and `skani` children every 100 ms) across 4-core laptop (`--jobs 4`), 8-core laptop (`--jobs 8`), and 18-core workstation (`--jobs 18`) profiles. Cache concurrency was stressed via 50 overlapping 4-pair Nextflow batches (20 concurrent forks, 200 evaluations across 55 unique pairs from 12 genomes).
 
 # Results
 
-## Query-only BTOP trimming achieves Pareto-optimal GGDC 3.0 calibration (`n = 56`)
+## Query-only BTOP trimming and grouped cross-validation validate `--preset ggdc3` (`n = 56`)
 
-Query-only BTOP trimming with alignment-column lengths, `word_size=38`, and `dust=no` (`--preset ggdc3`) achieved the highest agreement with GGDC 3.0 Formula 2 on the speed--accuracy Pareto frontier (Table 1; Figure 1C). Replacing dual-coordinate trimming with query-only trimming reduced $d_4$ MAE by `r sprintf("%.1f%%", 100 * (btop_exact_row$d4_mae - ggdc3_profile_row$d4_mae) / btop_exact_row$d4_mae)` (`r sprintf("%.6f", btop_exact_row$d4_mae)` to `r sprintf("%.6f", ggdc3_profile_row$d4_mae)`) and cut Formula 2 LOO-CV MAE fourfold (`r sprintf("%.4f", btop_exact_row$cv_f2_dddh_mae)` to `r sprintf("%.4f", ggdc3_profile_row$cv_f2_dddh_mae)` pp). Measuring HSPs by mean query--subject span instead of alignment-column length degraded $d_4$ MAE more than tenfold (`r sprintf("%.6f", mean_span_row$d4_mae)`). Similarly, `nucmer --maxmatch` ran `r sprintf("%.2fx", nucmer_row$wall_clock_ms / ggdc3_profile_row$wall_clock_ms)` slower (`r format(nucmer_row$wall_clock_ms, big.mark=",")` ms vs. `r format(ggdc3_profile_row$wall_clock_ms, big.mark=",")` ms) and yielded higher error ($d_4$ MAE $= `r sprintf("%.6f", nucmer_row$d4_mae)`$, LOO-CV MAE $= `r sprintf("%.4f", nucmer_row$cv_f2_dddh_mae)`$ pp). Together, these profile comparisons indicate that query-coordinate BTOP resolution and column-length accounting govern local fidelity to GGDC 3.0.
+We benchmarked nine alignment and four-mode HSP resolution profiles across 56 GGDC 3.0 pairs (Figure 1C; Table S2). Query-only BTOP trimming with alignment-column lengths, `word_size=38`, and `dust=no` (`--preset ggdc3`) achieved the optimal speed--accuracy Pareto frontier. Switching from dual-coordinate (`btop_exact`) to query-only (`btop_query_only`) BTOP trimming reduced $d_4$ MAE by `r sprintf("%.1f%%", 100 * (btop_exact_row$d4_mae - ggdc3_profile_row$d4_mae) / btop_exact_row$d4_mae)` (`r sprintf("%.6f", btop_exact_row$d4_mae)` to `r sprintf("%.6f", ggdc3_profile_row$d4_mae)`) and cut Formula 2 LOO-CV MAE fourfold (`r sprintf("%.4f", btop_exact_row$cv_f2_dddh_mae)` to `r sprintf("%.4f", ggdc3_profile_row$cv_f2_dddh_mae)` pp). Dropping overlapping HSPs without trimming (`greedy_drop`) degraded $d_0$ MAE 27-fold (`r sprintf("%.6f", greedy_drop_row$d0_mae)` vs. `r sprintf("%.6f", ggdc3_profile_row$d0_mae)`) and increased Formula 2 LOO-CV MAE nearly sevenfold (`r sprintf("%.4f", greedy_drop_row$cv_f2_dddh_mae)` pp). Measuring HSPs by mean span inflated $d_4$ MAE elevenfold (`r sprintf("%.6f", mean_span_row$d4_mae)`), while `nucmer --maxmatch` ran `r sprintf("%.2fx", nucmer_row$wall_clock_ms / ggdc3_profile_row$wall_clock_ms)` slower with `r sprintf("%.4f", nucmer_row$cv_f2_dddh_mae)` pp LOO-CV MAE.
 
-```{r table1_stage_a}
-profile_label_map <- c(
-  w38_btop_query_only_aln_len_dust_no = "BLAST+ w=38, query-only BTOP, aligned length, no DUST (default)",
-  w38_btop_exact_aln_len_dust_soft = "BLAST+ w=38, dual BTOP, aligned length, soft DUST",
-  w38_btop_exact_aln_len_dust_no = "BLAST+ w=38, dual BTOP, aligned length, no DUST",
-  w46_btop_exact_aln_len_dust_no = "BLAST+ w=46, dual BTOP, aligned length, no DUST",
-  w28_btop_exact_aln_len_dust_no = "BLAST+ w=28, dual BTOP, aligned length, no DUST",
-  w38_btop_query_only_mean_dust_soft = "BLAST+ w=38, query-only BTOP, mean span, soft DUST",
-  w38_btop_exact_mean_dust_no = "BLAST+ w=38, dual BTOP, mean span, no DUST",
-  engine_nucmer = "MUMmer4 nucmer (maxmatch), proportional intervals"
+Statistical auditing confirmed that star-hub pair dependence did not induce calibration overfitting (Table S3b--c). Under the frozen log-distance binomial GLM, Formula 2 MAE shifted by just 0.0035 pp from leave-one-pair-out CV (`r sprintf("%.4f", frozen_form_row$n56_loo_pair_mae_pp)` pp, RMSE `r sprintf("%.4f", frozen_form_row$n56_loo_pair_rmse_pp)` pp) to grouped leave-one-hub-out CV (`r sprintf("%.4f", frozen_form_row$n56_loo_hub_mae_pp)` pp, RMSE `r sprintf("%.4f", frozen_form_row$n56_loo_hub_rmse_pp)` pp). Leave-one-genus-out CV stayed at `r sprintf("%.4f", frozen_form_row$n56_loo_genus_mae_pp)` pp (LOO-CV 95% LoA `r sprintf("[%.4f, +%.4f]", model_asset$formulas$formula_two$loo_cv_loa_low_pct, model_asset$formulas$formula_two$loo_cv_loa_high_pct)` pp), whereas a linear-distance logit model failed (`7.7350` pp MAE). Quasi-binomial dispersion was negligible ($\hat{\phi} = 5.0 \times 10^{-6}$), and exact Beta regression MLE agreed within 0.0002 pp (`r sprintf("%.4f", beta_form_row$holdout_n35_mae_pp)` pp holdout MAE). Natural cubic splines ($df = 3$) performed slightly worse on grouped-hub CV (`r sprintf("%.4f", spline_form_row$n56_loo_hub_mae_pp)` pp) and holdout max error (`r sprintf("%.4f", spline_form_row$holdout_n35_max_err_pp)` pp). We therefore retained the parsimonious two-parameter frozen log-distance GLM. Calibration concordance reached 100.0% (56/56 overall, 95% Clopper--Pearson CI 93.62%--100%; 55/55 non-grey) at both 70% and 79%, and native Rust matched our R reference to `r sprintf("%.6f", parity_summary$overall_max_abs_numeric_diff_pct)` pp max difference.
+
+## Zero-refit external holdout (`n = 35`) and head-to-head OGRI baselines (`n = 91`)
+
+Frozen native Rust predictions (commit `befb564`) agreed closely with newly returned GGDC 3.0 values across all 35 unseen holdout pairs with zero refitting (Table 2; Figure 1A--B). Formula 2 $d_4$ achieved Pearson $r = `r sprintf("%.6f", holdout_d4$pearson_r)`$ (MAE $= `r sprintf("%.6f", holdout_d4$mae)`$, max $= `r sprintf("%.6f", holdout_d4$max_abs_err)`$). On the dDDH scale, Formula 2 achieved MAE $= `r sprintf("%.4f", holdout_f2$mae)`$ pp, RMSE $= `r sprintf("%.4f", holdout_f2$rmse)`$ pp, bias $= `r sprintf("%+.4f", holdout_f2$bias)`$ pp, max error $= `r sprintf("%.4f", holdout_f2$max_abs_err)`$ pp, and 95% Bland--Altman LoA `r sprintf("[%.4f, +%.4f]", holdout_f2$loa_low, holdout_f2$loa_high)` pp (15-fold tighter than $\pm 2.5$ pp). Agreement held across strictly unseen subsets: `r sprintf("%.4f", unseen_genera_row$f2_dddh_mae_pp)` pp MAE on the `r unseen_genera_row$pair_count` pairs from three unseen genera and `r sprintf("%.4f", both_unseen_row$f2_dddh_mae_pp)` pp on the `r both_unseen_row$pair_count` pairs with neither genome in calibration. All five star hubs independently remained $\le 0.0742$ pp MAE (Table S3d).
+
+```{r table1_ogri_baselines}
+dddh_full_row <- exp_b_full[grepl("^dddh", method)][1L]
+baseline_display <- data.table(
+  Method = c(
+    "dddh (GBDP d4, frozen log-GLM)",
+    "1,020-bp shredded ANIb (log-div GLM, n = 55 reliable)",
+    "skani ANI (log-div GLM, n = 55 reliable)",
+    "skani ANI >= 95% / >= 96% threshold (uncalibrated)"
+  ),
+  Wall_91_s = c(
+    sprintf("%.1f s", exp_b_summary$dddh_wall_sec_91_pairs),
+    sprintf("%.1f s (%.1fx slower)", exp_b_summary$anib_wall_sec_91_pairs, exp_b_summary$dddh_speedup_over_anib),
+    sprintf("%.2f s (prefilter)", exp_b_summary$skani_wall_sec_91_pairs),
+    sprintf("%.2f s", exp_b_summary$skani_wall_sec_91_pairs)
+  ),
+  Hold_MAE = c(
+    sprintf("%.4f", dddh_full_row$holdout_n35_mae_pp),
+    sprintf("%.4f", anib_clean_row$holdout_n35_mae_pp),
+    sprintf("%.4f", skani_clean_row$holdout_n35_mae_pp),
+    "--"
+  ),
+  Hold_Max = c(
+    sprintf("%.4f", dddh_full_row$holdout_n35_max_err_pp),
+    sprintf("%.4f", anib_clean_row$holdout_n35_max_pp),
+    sprintf("%.4f", skani_clean_row$holdout_n35_max_pp),
+    "--"
+  ),
+  Bound_MAE = c(
+    sprintf("%.4f", dddh_full_row$holdout_boundary_n11_mae_pp),
+    sprintf("%.4f", anib_clean_row$boundary_n11_mae_pp),
+    sprintf("%.4f", skani_clean_row$boundary_n11_mae_pp),
+    "--"
+  ),
+  Conc_70_All = c(
+    "91/91 (100.0%)",
+    "90/91 (98.9%, ANIb>=95%)",
+    "35/35 calibrated",
+    "89/91 (97.8%; 2 FP)"
+  )
 )
-stage_a_display <- leaderboard_table[, .(
-  Profile = ifelse(profile_name %in% names(profile_label_map), profile_label_map[profile_name], profile_name),
-  d4_r = sprintf("%.6f", d4_pearson_r),
-  d4_MAE = sprintf("%.6f", d4_mae),
-  d4_Max = sprintf("%.6f", d4_max_abs_err),
-  d0_MAE = sprintf("%.6f", d0_mae),
-  d6_MAE = sprintf("%.6f", d6_mae),
-  LOO_F2_MAE_pp = sprintf("%.4f", cv_f2_dddh_mae),
-  Wall_ms = format(wall_clock_ms, big.mark = ","),
-  Pareto = ifelse(is_pareto_optimal_d4, "Yes", "No")
-)]
-setnames(stage_a_display, c("Alignment and Trimming Profile", "d4 r", "d4 MAE", "d4 Max", "d0 MAE", "d6 MAE", "LOO F2 MAE (pp)", "Wall (ms)", "Pareto"))
+setnames(baseline_display, c("Method", "91-Pair Wall (18 jobs)", "Holdout MAE (pp)", "Holdout Max (pp)", "60-80% MAE (pp)", "70% Species Agreement"))
 format_clean_table(
-  stage_a_display,
-  caption_text = "Stage A parameter sweep across eight alignment, word-size, masking, and BTOP trimming profiles on the n = 56 GGDC 3.0 calibration panel.",
-  align_spec = c("l", "r", "r", "r", "r", "r", "r", "r", "c"),
+  baseline_display,
+  caption_text = "Head-to-head comparison of dddh against 1,020-bp shredded ANIb and skani ANI across all n = 91 pairs (zero-refit n = 35 holdout; baseline GLMs trained charitably on n = 55 reliable pairs excluding the 1.55%-coverage MAG artifact).",
+  align_spec = c("l", "r", "r", "r", "r", "l"),
   latex_font_size = 7.4
 )
 ```
 
-Log-distance logistic calibration under `--preset ggdc3` passed every pre-registered accuracy gate across all 56 pairs. Formula 2 LOO-CV MAE reached `r sprintf("%.4f", model_asset$formulas$formula_two$loo_cv_mae_pct)` pp (in-sample `r sprintf("%.4f", model_asset$formulas$formula_two$in_sample_mae_pct)` pp, RMSE `r sprintf("%.4f", model_asset$formulas$formula_two$loo_cv_rmse_pct)` pp, 95% LoA `r sprintf("[%.4f, +%.4f]", model_asset$formulas$formula_two$loo_cv_loa_low_pct, model_asset$formulas$formula_two$loo_cv_loa_high_pct)` pp), whereas a linear-distance logit baseline suffered 7.7350 pp MAE. Concordance reached 100.0% (56/56 overall and 55/55 non-grey pairs) at both the 70% species and 79% subspecies cutoffs. The quadratic logit-variance envelope reproduced lower and upper Model C.I. bounds with LOO-CV MAEs of `r sprintf("%.4f", model_asset$formulas$formula_two$ci_envelope$ci_low_loo_cv_mae_pct)` pp and `r sprintf("%.4f", model_asset$formulas$formula_two$ci_envelope$ci_high_loo_cv_mae_pct)` pp, capturing 100.0% of official GGDC 3.0 point estimates. LOO-CV MAEs remained low for $\text{Prob}(\text{DDH} \ge 70\%)$ (`r sprintf("%.4f", model_asset$prob70_formulas$formula_two$loo_cv_mae_pct)` pp), Formula 1 (`r sprintf("%.4f", model_asset$formulas$formula_one$loo_cv_mae_pct)` pp), and Formula 3 (`r sprintf("%.4f", model_asset$formulas$formula_three$loo_cv_mae_pct)` pp). Native Rust calibration matched our reference R implementation to `r sprintf("%.6f", parity_summary$overall_max_abs_numeric_diff_pct)` pp maximum difference across all 56 pairs with zero classification discrepancies.
-
-## Frozen Rust predictions maintain sub-0.07 pp MAE on the external holdout (`n = 35`)
-
-Frozen native Rust predictions matched newly returned GGDC 3.0 values closely across all `r holdout_summary$matched_pairs` unseen holdout pairs with zero training overlap and zero refitting (Table 2; Figure 1A--B). Formula 2 $d_4$ achieved Pearson $r = `r sprintf("%.6f", holdout_d4$pearson_r)`$ (MAE $= `r sprintf("%.6f", holdout_d4$mae)`$, max $= `r sprintf("%.6f", holdout_d4$max_abs_err)`$). On the dDDH percentage scale, Formula 2 reached $r = `r sprintf("%.6f", holdout_f2$pearson_r)`$, MAE $= `r sprintf("%.4f", holdout_f2$mae)`$ pp, RMSE $= `r sprintf("%.4f", holdout_f2$rmse)`$ pp, and maximum error $= `r sprintf("%.4f", holdout_f2$max_abs_err)`$ pp. Mean bias stayed near zero (`r sprintf("%+.4f", holdout_f2$bias)` pp). The 95% Bland--Altman LoA spanned `r sprintf("[%.4f, +%.4f]", holdout_f2$loa_low, holdout_f2$loa_high)` pp, more than 15-fold narrower than the $\pm 2.5$ pp acceptance band. Formula 1 (MAE `r sprintf("%.4f", holdout_f1$mae)` pp), Formula 3 (MAE `r sprintf("%.4f", holdout_f3$mae)` pp), and $\text{Prob}(\text{DDH} \ge 70\%)$ (MAE `r sprintf("%.4f", holdout_prob70$mae)` pp) exhibited comparable out-of-sample agreement (Table 2).
+In head-to-head comparisons across all 91 pairs (Table 1; Supplementary Figure S1A; Table S4a--b), `dddh` outperformed both alternative OGRI baselines decisively on accuracy while beating shredded ANIb by an order of magnitude on speed. On 18 workers, `dddh` processed all 91 pairs in `r sprintf("%.1f", exp_b_summary$dddh_wall_sec_91_pairs)` s, running `r sprintf("%.1fx", exp_b_summary$dddh_speedup_over_anib)` faster than reciprocal 1,020-bp shredded ANIb (`r sprintf("%.1f", exp_b_summary$anib_wall_sec_91_pairs)` s, 34.7 min). Even after charitably excluding the 1.55%-coverage artifact from baseline training ($n = 55$), `dddh` cut holdout MAE `r sprintf("%.1fx", anib_clean_row$holdout_n35_mae_pp / holdout_f2$mae)` below calibrated ANIb (`r sprintf("%.4f", holdout_f2$mae)` vs. `r sprintf("%.4f", anib_clean_row$holdout_n35_mae_pp)` pp; boundary MAE `r sprintf("%.4f", boundary_f2$mae)` vs. `r sprintf("%.4f", anib_clean_row$boundary_n11_mae_pp)` pp). Holdout error was also `r sprintf("%.1fx", skani_clean_row$holdout_n35_mae_pp / holdout_f2$mae)` lower than calibrated `skani` ANI (`r sprintf("%.4f", skani_clean_row$holdout_n35_mae_pp)` pp; max error `r sprintf("%.4f", skani_clean_row$holdout_n35_max_pp)` pp). Although `skani` ran in `r sprintf("%.2f", exp_b_summary$skani_wall_sec_91_pairs)` s (~105-fold faster), uncalibrated `skani` ANI $\ge 95\%$, `skani` ANI $\ge 96\%$, and ANIb $\ge 95\%$ all misclassified *Pseudarthrobacter* pair P13533 vs. GCF_050156205.1 as conspecific (`r sprintf("%.2f%%", p13533_discord_row$skani_ani)` `skani` ANI, `r sprintf("%.2f%%", p13533_discord_row$anib_reciprocal_pct)` ANIb, 72.3% AF). Official GGDC 3.0 Formula 2 returned `r sprintf("%.1f%%", p13533_discord_row$ggdc_dddh_f2)`, whereas `dddh` predicted `r sprintf("%.2f%%", p13533_discord_row$dddh_f2_pct)`.
 
 ```{r table2_holdout_scorecard}
 scorecard_table <- data.table(
@@ -375,7 +452,7 @@ scorecard_table <- data.table(
     "Formula 1 dDDH (pp)",
     "Formula 2 dDDH, primary (pp)",
     "Formula 3 dDDH (pp)",
-    "Prob(DDH ≥ 70%), Formula 2 (pp)"
+    "Prob(DDH >= 70%), Formula 2 (pp)"
   ),
   Overall_r = c(
     sprintf("%.6f", holdout_d0$pearson_r),
@@ -435,105 +512,91 @@ scorecard_table <- data.table(
 setnames(scorecard_table, c("Metric", "All r", "All MAE", "All Max", "All 95% LoA", "60-80% MAE", "60-80% Max"))
 format_clean_table(
   scorecard_table,
-  caption_text = "Zero-refit external holdout agreement with official GGDC 3.0 outputs overall (n = 35) and across the 60%-80% species boundary (n = 11).",
+  caption_text = "Zero-refit external holdout empirical agreement with official GGDC 3.0 outputs overall (n = 35) and across the 60%-80% species boundary (n = 11).",
   align_spec = c("l", "r", "r", "r", "l", "r", "r"),
-  latex_font_size = 7.8
+  latex_font_size = 7.6
 )
 ```
 
-Accuracy tightened further within the `r boundary_f2$n_pairs` holdout pairs spanning the 67.3%--76.9% species transition zone (Formula 2 MAE $= `r sprintf("%.4f", boundary_f2$mae)`$ pp, RMSE $= `r sprintf("%.4f", boundary_f2$rmse)`$ pp, max $= `r sprintf("%.4f", boundary_f2$max_abs_err)`$ pp). Representative boundary pairs matched GGDC 3.0 within 0.08 pp (P13533 vs. GCF_050156205.1: `r sprintf("%.1f%%", p13533_low_row$ggdc_dddh_f2)` vs. `r sprintf("%.2f%%", p13533_low_row$dddh_f2_pct)`; P5369 vs. P12468: `r sprintf("%.1f%%", p5369_row$ggdc_dddh_f2)` vs. `r sprintf("%.2f%%", p5369_row$dddh_f2_pct)`; P13533 vs. UV294A: `r sprintf("%.1f%%", p13533_high_row$ggdc_dddh_f2)` vs. `r sprintf("%.2f%%", p13533_high_row$dddh_f2_pct)`). Out-of-sample Model C.I. bounds achieved `r sprintf("%.4f", holdout_summary$overall$model_ci$f2$ci_low_mae)` pp (lower) and `r sprintf("%.4f", holdout_summary$overall$model_ci$f2$ci_high_mae)` pp (upper) MAE with 100.0% (`r holdout_summary$matched_pairs`/`r holdout_summary$matched_pairs`) empirical coverage. Taxonomic concordance reached 100.0% ($\kappa = 1.0000$) at both the 70% species cutoff (12 true positives, 23 true negatives) and the 79% subspecies cutoff (two true positives, 33 true negatives). Stratification by genus showed uniform sub-0.08 pp Formula 2 MAE from 30.9% G+C *Clostridium* to 71.5% G+C *Streptomyces* and *Microbacterium* (Table 3), indicating stable generalization across extreme genomic base compositions.
+Within the `r boundary_f2$n_pairs` holdout pairs spanning 67.3%--76.9% dDDH, Formula 2 MAE narrowed to `r sprintf("%.4f", boundary_f2$mae)` pp (max `r sprintf("%.4f", boundary_f2$max_abs_err)` pp), matching GGDC 3.0 within 0.08 pp on P13533 vs. GCF_050156205.1 (`r sprintf("%.1f%%", p13533_low_row$ggdc_dddh_f2)` vs. `r sprintf("%.2f%%", p13533_low_row$dddh_f2_pct)`), P5369 vs. P12468 (`r sprintf("%.1f%%", p5369_row$ggdc_dddh_f2)` vs. `r sprintf("%.2f%%", p5369_row$dddh_f2_pct)`), and P13533 vs. UV294A (`r sprintf("%.1f%%", p13533_high_row$ggdc_dddh_f2)` vs. `r sprintf("%.2f%%", p13533_high_row$dddh_f2_pct)`). Out-of-sample GGDC-calibrated model C.I. bounds achieved `r sprintf("%.4f", holdout_summary$overall$model_ci$f2$ci_low_mae)` pp (lower) and `r sprintf("%.4f", holdout_summary$overall$model_ci$f2$ci_high_mae)` pp (upper) MAE, enclosing all 35/35 official GGDC point estimates. Across all 91 pairs, GGDC-calibrated model C.I. widths averaged `r sprintf("%.2f", boot_overall_row$local_model_ci_width_mean_pp)` pp (GGDC: `r sprintf("%.2f", boot_overall_row$ggdc_model_ci_width_mean_pp)` pp), `r sprintf("%.2fx", boot_overall_row$ratio_model_over_boot_median)` wider at the median than within-pair HSP bootstrap 95% intervals (mean `r sprintf("%.2f", boot_overall_row$hsp_boot_ci_width_mean_pp)` pp, median `r sprintf("%.2f", boot_overall_row$hsp_boot_ci_width_median_pp)` pp; Table S3f).
+
+Taxonomic concordance reached 100.0% ($\kappa = 1.0000$) across all 91 pairs (95% Clopper--Pearson CI `r sprintf("%.2f%%--%.2f%%", ci_91_row$clopper_pearson_low_pct, ci_91_row$clopper_pearson_high_pct)`) and all 35 holdout pairs (95% CI `r sprintf("%.2f%%--%.2f%%", ci_35_row$clopper_pearson_low_pct, ci_35_row$clopper_pearson_high_pct)`). On the holdout, 70% species classification achieved 12/12 sensitivity, 23/23 specificity, and 11/11 boundary concordance (95% CI `r sprintf("%.2f%%--%.2f%%", ci_b11_row$clopper_pearson_low_pct, ci_b11_row$clopper_pearson_high_pct)`). Subspecies concordance at 79% achieved 33/33 specificity and 2/2 sensitivity (95% CI `r sprintf("%.2f%%--%.2f%%", ci_79_sens_row$clopper_pearson_low_pct, ci_79_sens_row$clopper_pearson_high_pct)`, reflecting the small positive count; Table S3e). Every genus maintained sub-0.08 pp MAE across 30.9%--71.5% G+C (Table 3). The slight positive *Microbacterium* bias (`+0.0742` pp across $n = 5$) reflected small single-pair deviations up to `0.2002` pp on FMA12 vs. *M. proteolyticum* (`44.70%` vs. `44.5%`).
 
 ```{r table3_per_genus}
 genus_display <- copy(per_genus_table)
-setnames(genus_display, c("Genus", "n", "G+C Range", "GGDC F2 Range", "d4 MAE", "d4 Max", "F2 MAE (pp)", "F2 Max (pp)", "F2 Bias (pp)", "C.I. Cov.", "70%", "79%"))
+setnames(genus_display, c("Genus", "n", "G+C Range", "GGDC F2 Range", "d4 MAE", "d4 Max", "F2 MAE (pp)", "F2 Max (pp)", "F2 Bias (pp)", "GGDC in CI", "70%", "79%"))
 format_clean_table(
   genus_display,
-  caption_text = "Per-genus zero-refit external holdout performance (n = 35) spanning 30.9%-71.5% genomic G+C.",
-  align_spec = c("l", "r", "l", "l", "r", "r", "r", "r", "r", "r", "c", "c"),
-  latex_font_size = 7.5
+  caption_text = "Per-genus zero-refit external holdout agreement (n = 35) spanning 30.9%-71.5% genomic G+C.",
+  align_spec = c("l", "r", "l", "l", "r", "r", "r", "r", "r", "c", "c", "c"),
+  latex_font_size = 7.4
 )
 ```
 
-```{r fig1_mgen_validation, out.width="98%", fig.cap="Calibration and out-of-sample GGDC 3.0 Formula 2 validation across n = 91 genome pairs (n = 56 calibration panel plus n = 35 zero-refit external holdout). (A) Formula 2 dDDH parity with Model C.I. bars and 70% species / 79% subspecies thresholds. (B) Bland--Altman residuals against the ±2.5 pp acceptance envelope. (C) Stage A wall-time versus d4 MAE Pareto frontier across eight alignment and trimming profiles."}
+```{r fig1_mgen_validation, out.width="98%", fig.cap="Calibration and out-of-sample GGDC 3.0 Formula 2 agreement across n = 91 genome pairs (n = 56 calibration panel plus n = 35 pre-specified zero-refit external holdout). (A) Formula 2 dDDH parity with GGDC-calibrated model C.I. bars and 70% species / 79% subspecies cutoffs. (B) Bland--Altman residuals against the ±2.5 pp acceptance envelope. (C) Stage A wall-time versus d4 MAE Pareto frontier across eight alignment and trimming profiles (greedy-drop ablation added in Table S2)."}
 knitr::include_graphics(fig1_path, rel_path = FALSE)
 ```
 
-## Two-dimensional prefiltering, parallel staging, and streaming QC flatten scaling and RAM
+## Formula 2 resists draft fragmentation, incompleteness, and foreign DNA while guardrails block mobile elements
 
-Across nested $N = 2 \to 128$ all-vs-all ladders (1 to 8,128 uncached pairs), 2D `skani` prefiltering lowered both total runtime and empirical scaling exponents (Table 4; Figure 2A). On 3.5 Mb *Microbacterium* assemblies (8.23% pass rate at $N = 128$), prefiltering accelerated runs `r sprintf("%.2fx", mb_unpref_128$wall_clock_sec / mb_pref_128$wall_clock_sec)` (`r sprintf("%.1f", mb_pref_128$wall_clock_sec)` s vs. `r sprintf("%.1f", mb_unpref_128$wall_clock_sec)` s). This filter lowered the $N \ge 16$ power-law exponent ($T \propto N^\alpha$) from $\alpha = `r sprintf("%.2f", scaling_summary$power_law_fits_n_ge_16$microbacterium_unprefiltered$alpha)`$ ($R^2 = 1.000$) to $\alpha = `r sprintf("%.2f", scaling_summary$power_law_fits_n_ge_16$microbacterium_prefiltered$alpha)`$. On 8.3 Mb high-GC *Streptomyces* assemblies (17.96% pass rate at $N = 128$), prefiltering provided a `r sprintf("%.2fx", st_unpref_128$wall_clock_sec / st_pref_128$wall_clock_sec)` speedup (`r sprintf("%.1f", st_pref_128$wall_clock_sec / 60)` min vs. `r sprintf("%.1f", st_unpref_128$wall_clock_sec / 60)` min; $\alpha = `r sprintf("%.2f", scaling_summary$power_law_fits_n_ge_16$streptomyces_prefiltered$alpha)`$ vs. $`r sprintf("%.2f", scaling_summary$power_law_fits_n_ge_16$streptomyces_unprefiltered$alpha)`$).
+Controlled in-silico stress tests across six validated congeneric pairs (48 perturbed runs; Supplementary Figure S1B; Table S4c) verified Formula 2's resilience relative to length-dependent Formulas 1 and 3. Shredding query genomes into 100, 300, and 600 contigs (reducing median N50 to `r sprintf("%.1f", frag600_row$median_n50_kb)` kb) shifted Formula 2 by only `r sprintf("%.3f", frag600_row$mean_abs_delta_f2_pp)` pp mean (max `r sprintf("%.3f", frag600_row$max_abs_delta_f2_pp)` pp at 600 contigs). Randomly deleting 10%, 25%, and 40% of query bases drifted Formula 2 by `r sprintf("%.3f", incomp40_row$mean_abs_delta_f2_pp)` pp mean at 40% deletion (max `r sprintf("%.3f", incomp40_row$max_abs_delta_f2_pp)` pp). By contrast, Formula 1 and Formula 3 collapsed by `r sprintf("%.2f", incomp40_row$mean_abs_delta_f1_pp)` pp (max `r sprintf("%.2f", incomp40_row$max_abs_delta_f1_pp)` pp) and `r sprintf("%.2f", incomp40_row$mean_abs_delta_f3_pp)` pp (max `r sprintf("%.2f", incomp40_row$max_abs_delta_f3_pp)` pp)—a 47-fold advantage for Formula 2. Spiking 5% or 15% unrelated bacterial DNA shifted Formula 2 by at most `r sprintf("%.3f", contam15_row$max_abs_delta_f2_pp)` pp (vs. `r sprintf("%.2f", contam15_row$mean_abs_delta_f1_pp)` pp Formula 1 and `r sprintf("%.2f", contam15_row$mean_abs_delta_f3_pp)` pp Formula 3). Across all 48 perturbed runs, 70% species calls flipped `r exp_c_summary$total_flips_70_across_48_perturbed_pairs`/48 times.
 
-Parallel worker staging and LPT scheduling kept non-alignment overhead small across the entire ladder (Figure 2B). Concurrent `makeblastdb` indexing sped up staging `r sprintf("%.2fx", staging_64_j18$makedb_speedup_vs_j1)` at $N = 64$ (`r format(staging_64_j1$makedb_ms, big.mark=",")` to `r staging_64_j18$makedb_ms` ms across 57 genomes) and `r sprintf("%.2fx", staging_128_j18$makedb_speedup_vs_j1)` at $N = 128$ (`r format(staging_128_j1$makedb_ms, big.mark=",")` to `r staging_128_j18$makedb_ms` ms across 117 genomes). LPT pair ordering sustained up to 98.7% CPU utilization across 18 threads. Combined Rust trimming and 100-replicate bootstrapping remained within 0.22%--1.20% of summed `blastn` CPU time.
+Conversely, spiking a shared 50 kb identical plasmid (~1.1%--1.2% genome coverage) into two unrelated cross-phylum pairs exposed the exact failure mode of unguarded Formula 2 (Supplementary Figure S1C; Table S4d). Without prefiltering, Formula 2 jumped from 0.0% to `r sprintf("%.1f%%", mobile_micro_unpref$dddh_f2_pct)` (*Microbacterium* vs. *Clostridium*, `r sprintf("%.2f%%", 100 * mobile_micro_unpref$mean_cov)` coverage) and from 19.1% to `r sprintf("%.1f%%", mobile_pseud_unpref$dddh_f2_pct)` (*Pseudarthrobacter* vs. *Pseudomonas*, `r sprintf("%.2f%%", 100 * mobile_pseud_unpref$mean_cov)` coverage)—producing false-positive species calls. In both cases, `dddh` emitted `LOW_COVERAGE_D4_UNRELIABLE` and `SKANI_HIGH_ANI_LOW_AF` flags unprefiltered, and `--prefilter-ani 80.0 --prefilter-af 5.0` blocked both pairs (`PREFILTERED_BELOW_AF_CUTOFF`) while retaining their diagnostic flags.
 
-```{r table4_scaling_ram}
-track_clean_map <- c(
-  microbacterium_prefiltered = "Microbacterium, prefiltered",
-  microbacterium_unprefiltered = "Microbacterium, all pairs",
-  streptomyces_prefiltered = "Streptomyces, prefiltered",
-  streptomyces_unprefiltered = "Streptomyces, all pairs"
-)
-scaling_key_rows <- scaling_table[n_genomes %in% c(16L, 64L, 128L), .(
-  track_raw = track,
-  Track = track_clean_map[track],
+## Scaling, whole-process-tree memory, laptop profiles, and concurrent caching
+
+Across nested $N = 2 \to 128$ all-vs-all ladders (1 to 8,128 uncached pairs; 18 workers; Table S5a; Figure 2A), 2D `skani` prefiltering lowered runtime proportionally to cohort diversity and pass rate. On 3.5 Mb *Microbacterium* assemblies (`8.23%` pass rate at $N = 128$), prefiltering sped up baseline runs `r sprintf("%.2fx", mb_unpref_128$wall_clock_sec / mb_pref_128$wall_clock_sec)` (`r sprintf("%.1f", mb_pref_128$wall_clock_sec)` s vs. `r sprintf("%.1f", mb_unpref_128$wall_clock_sec)` s; post-streaming `r sprintf("%.2fx", mb_unpref_128$wall_clock_sec / ram_mb_128$wall_sec_after)` at `r sprintf("%.1f", ram_mb_128$wall_sec_after)` s). This filter lowered the $N \ge 16$ power-law exponent ($T \propto N^\alpha$) from $\alpha = `r sprintf("%.2f", scaling_summary$power_law_fits_n_ge_16$microbacterium_unprefiltered$alpha)`$ ($R^2 = 1.000$) to $\alpha = `r sprintf("%.2f", scaling_summary$power_law_fits_n_ge_16$microbacterium_prefiltered$alpha)`$. On more closely related 8.3 Mb high-GC *Streptomyces* assemblies (`17.96%` pass rate at $N = 128$), prefiltering yielded `r sprintf("%.2fx", st_unpref_128$wall_clock_sec / st_pref_128$wall_clock_sec)` baseline speedup (`r sprintf("%.1f", st_pref_128$wall_clock_sec / 60)` min vs. `r sprintf("%.1f", st_unpref_128$wall_clock_sec / 60)` min; post-streaming `r sprintf("%.2fx", st_unpref_128$wall_clock_sec / ram_st_128$wall_sec_after)` at `r sprintf("%.1f", ram_st_128$wall_sec_after / 60)` min). The corresponding exponent dropped from $\alpha = `r sprintf("%.2f", scaling_summary$power_law_fits_n_ge_16$streptomyces_unprefiltered$alpha)`$ to $\alpha = `r sprintf("%.2f", scaling_summary$power_law_fits_n_ge_16$streptomyces_prefiltered$alpha)`$. Parallel `makeblastdb` indexing accelerated staging `r sprintf("%.2fx", staging_64_j18$makedb_speedup_vs_j1)` at $N = 64$ (`r format(staging_64_j1$makedb_ms, big.mark=",")` to `r staging_64_j18$makedb_ms` ms) and `r sprintf("%.2fx", staging_128_j1$makedb_ms / staging_128_j18$makedb_ms)` at $N = 128$ (`r format(staging_128_j1$makedb_ms, big.mark=",")` to `r staging_128_j18$makedb_ms` ms across 117 genomes). LPT scheduling sustained up to 98.7% CPU utilization across 18 threads, while Rust trimming and 100-replicate bootstrapping stayed within 0.22%--1.20% of `blastn` CPU time (Figure 2B).
+
+Zero-retention streaming FASTA QC eliminated $O(N)$ parent memory growth (Figure 2C). At $N = 128$, single-process maximum RSS dropped `r sprintf("%.1f%%", ram_mb_128$rss_reduction_pct)` on *Microbacterium* (`r sprintf("%.1f", ram_mb_128$peak_rss_before_mb)` to `r sprintf("%.1f", ram_mb_128$peak_rss_after_mb)` MB) and `r sprintf("%.1f%%", ram_st_128$rss_reduction_pct)` on *Streptomyces* (`r sprintf("%.1f", ram_st_128$peak_rss_before_mb)` to `r sprintf("%.1f", ram_st_128$peak_rss_after_mb)` MB). Direct `/proc` sampling of the entire active process tree (`dddh-core` parent plus all concurrent `blastn`, `makeblastdb`, and `skani` children) confirmed that total RAM scales with `--jobs` rather than $N$ (Table 4). On a 4-core laptop (`--jobs 4`), 64 *Microbacterium* genomes finished in `r sprintf("%.1f", laptop4_n64$wall_clock_sec)` s using `r sprintf("%.1f", laptop4_n64$tree_aggregate_peak_rss_mb)` MB (`r sprintf("%.2f", laptop4_n64$tree_aggregate_peak_rss_mb / 1024)` GiB) total tree RAM (`r sprintf("%.1f", laptop4_n64$dddh_core_peak_rss_mb)` MB parent). At $N = 128$ (8,128 pairs), the same 4-core profile finished in `r sprintf("%.1f", laptop4_n128$wall_clock_sec / 60)` min using `r sprintf("%.1f", laptop4_n128$tree_aggregate_peak_rss_mb)` MB (`r sprintf("%.2f", laptop4_n128$tree_aggregate_peak_rss_mb / 1024)` GiB) total tree RAM (`r sprintf("%.1f", laptop4_n128$dddh_core_peak_rss_mb)` MB parent). At 8 workers, $N = 64$ finished in `r sprintf("%.1f", laptop8_n64$wall_clock_sec)` s (`r sprintf("%.2f", laptop8_n64$tree_aggregate_peak_rss_mb / 1024)` GiB tree RAM). At 18 workers, total tree RAM stayed flat from $N = 64$ to $N = 128$ on *Microbacterium* (`r sprintf("%.2f", work18_mb64$tree_aggregate_peak_rss_mb / 1024)` vs. `r sprintf("%.2f", work18_mb128$tree_aggregate_peak_rss_mb / 1024)` GiB) and peaked at `r sprintf("%.2f", work18_st64$tree_aggregate_peak_rss_mb / 1024)` GiB across 18 `blastn` children on 8.3 Mb *Streptomyces* (`r sprintf("%.1f", work18_st64$dddh_core_peak_rss_mb)` MB parent).
+
+```{r table4_process_tree_and_laptop}
+tree_display <- exp_e_rss[, .(
+  Profile = gsub("_", " ", profile_label),
+  Cohort = ifelse(grepl("micro", track), "Microbacterium (~3.5 Mb)", "Streptomyces (~8.3 Mb)"),
   N = n_genomes,
-  Pairs_Aligned_Total = sprintf("%s / %s", format(ok_pairs, big.mark = ","), format(total_pairs, big.mark = ",")),
-  Wall_s = sprintf("%.1f", wall_clock_sec),
-  Peak_RSS_Pre_MB = sprintf("%.1f", peak_rss_mb),
-  skani_ms = format(skani_ms, big.mark = ","),
-  makedb_ms = format(makedb_ms, big.mark = ","),
-  Rust_Overhead = sprintf("%.2f%%", rust_overhead_pct)
+  Jobs = worker_jobs,
+  Pairs = sprintf("%s / %s", format(ok_pairs, big.mark = ","), format(total_pairs, big.mark = ",")),
+  Wall = ifelse(wall_clock_sec >= 120, sprintf("%.1f s (%.1f min)", wall_clock_sec, wall_clock_sec / 60), sprintf("%.1f s", wall_clock_sec)),
+  Single_RSS = sprintf("%.1f", single_process_ru_maxrss_mb),
+  Parent_RSS = sprintf("%.1f", dddh_core_peak_rss_mb),
+  Tree_RSS = sprintf("%.1f (%.2f GiB)", tree_aggregate_peak_rss_mb, tree_aggregate_peak_rss_mb / 1024)
 )]
-ram_lookup <- ram_table[, .(
-  track_raw = track,
-  N = n_genomes,
-  Post_Wall_s = sprintf("%.1f", wall_sec_after),
-  Peak_RSS_Post_MB = sprintf("%.1f (-%.1f%%)", peak_rss_after_mb, rss_reduction_pct)
-)]
-scaling_merged <- merge(scaling_key_rows, ram_lookup, by = c("track_raw", "N"), all.x = TRUE, sort = FALSE)
-scaling_merged[is.na(Post_Wall_s), Post_Wall_s := "--"]
-scaling_merged[is.na(Peak_RSS_Post_MB), Peak_RSS_Post_MB := "--"]
-scaling_display <- scaling_merged[, .(Track, N, Pairs_Aligned_Total, Wall_s, Post_Wall_s, Peak_RSS_Pre_MB, Peak_RSS_Post_MB, skani_ms, makedb_ms, Rust_Overhead)]
-setnames(scaling_display, c("Cohort and Mode", "N", "Aligned / Total", "Baseline Wall (s)", "Streaming Wall (s)", "Pre-Opt RSS (MB)", "Streaming RSS (MB)", "skani (ms)", "makedb (ms)", "Rust Overhead"))
+setnames(tree_display, c("Hardware Profile", "Cohort (Prefiltered)", "N", "Jobs", "Aligned / Total", "Wall Time", "Single-Proc Max RSS (MB)", "dddh-core Parent (MB)", "Whole-Tree Peak RSS (MB)"))
 format_clean_table(
-  scaling_display,
-  caption_text = "All-vs-all scaling at N = 16, 64, and 128 genomes (18 workers, one thread per blastn, no cache), comparing baseline runs against zero-retention streaming QC.",
-  align_spec = c("l", "r", "r", "r", "r", "r", "r", "r", "r", "r"),
-  latex_font_size = 7.0
+  tree_display,
+  caption_text = "Whole-process-tree aggregate Peak RSS (dddh-core parent plus all concurrent blastn/makeblastdb/skani children sampled every 100 ms) versus /usr/bin/time single-process maximum RSS across 4-core laptop, 8-core laptop, and 18-core workstation profiles (no cache).",
+  align_spec = c("l", "l", "r", "r", "r", "r", "r", "r", "r"),
+  latex_font_size = 7.2
 )
 ```
 
-Zero-retention streaming FASTA QC eliminated linear $O(N)$ memory growth without sacrificing runtime (Table 4; Figure 2C). At $N = 128$, Peak RSS fell `r sprintf("%.2f%%", ram_mb_128$rss_reduction_pct)` on *Microbacterium* (`r sprintf("%.1f", ram_mb_128$peak_rss_before_mb)` to `r sprintf("%.1f", ram_mb_128$peak_rss_after_mb)` MB; wall time `r sprintf("%.1f", ram_mb_128$wall_sec_after)` s). On *Streptomyces*, Peak RSS fell `r sprintf("%.2f%%", ram_st_128$rss_reduction_pct)` (`r sprintf("%.1f", ram_st_128$peak_rss_before_mb)` to `r sprintf("%.1f", ram_st_128$peak_rss_after_mb)` MB; wall time `r sprintf("%.1f", ram_st_128$wall_sec_after)` s). Between $N = 64$ and $N = 128$ on *Streptomyces*, the memory slope flattened 28-fold (`+38.0` MB across 64 additional genomes vs. `+1,070.1` MB pre-refactor) with identical aligned pair counts.
+We also ran a concurrent Nextflow cache stress test: 50 overlapping 4-pair batches across 20 concurrent forks executed `r stress_table$total_pair_evaluations` evaluations spanning `r stress_table$unique_pairs` unique pairs from 12 genomes. The run finished in `r sprintf("%.2f", stress_table$wall_clock_seconds)` s (`r sprintf("%.1f", stress_table$peak_rss_kb / 1024)` MB Nextflow Peak RSS) with a `r sprintf("%.0f%%", stress_table$cache_hit_rate_pct)` cache-hit rate. Post-run audits verified `r stress_table$json_cache_files_verified`/`r stress_table$unique_pairs` intact JSON caches, zero incomplete BLAST databases, zero leftover temp files, zero duplicate spread, and `r stress_table$sqlite_runs_recorded`/`r stress_table$batches_executed` valid SQLite run records.
 
-Concurrent multi-process execution preserved bit-for-bit cache integrity under heavy contention. In the 50-batch Nextflow stress test (`r stress_table$total_pair_evaluations` evaluations, `r stress_table$unique_pairs` unique pairs, `r stress_table$max_concurrent_forks` forks), runs finished in `r sprintf("%.2f", stress_table$wall_clock_seconds)` s (`r sprintf("%.1f", stress_table$peak_rss_kb / 1024)` MB Peak RSS) with a `r sprintf("%.0f%%", stress_table$cache_hit_rate_pct)` cache-hit rate. Post-run audits confirmed zero corrupted JSON caches (`r stress_table$json_cache_files_verified`/`r stress_table$unique_pairs` valid), zero incomplete BLAST databases, zero leftover temporary files, zero duplicate spread, and `r stress_table$sqlite_runs_recorded`/`r stress_table$batches_executed` intact SQLite run records.
-
-```{r fig2_mgen_scaling, out.width="98%", fig.cap="All-vs-all computational scaling from N = 2 to 128 genomes across four benchmark tracks (18 workers, one thread per blastn, no cache). (A) Log-log wall-clock scaling with fitted power-law exponents and N = 128 prefilter speedups. (B) Wall-equivalent pipeline phase share showing ≤1.2% Rust trimming and bootstrap overhead. (C) Peak RSS before and after eliminating O(N) contig retention."}
+```{r fig2_mgen_scaling, out.width="98%", fig.cap="All-vs-all computational scaling from N = 2 to 128 genomes across four benchmark tracks (18 workers, one thread per blastn, no cache). (A) Log-log wall-clock scaling with fitted N >= 16 power-law exponents and N = 128 prefilter speedups. (B) Wall-equivalent pipeline phase share showing <=1.2% Rust trimming and bootstrap overhead. (C) Single-process Peak RSS before and after eliminating O(N) contig retention (whole-process-tree aggregate RSS in Table 4)."}
 knitr::include_graphics(fig2_path, rel_path = FALSE)
 ```
 
-## Real bacterial cohorts confirm rapid triage and mobile-element artifact interception
+## Real bacterial cohorts confirm rapid triage, clustering invariance, and OGRI artifact guardrails
 
-Applying `dddh` to three real bacterial collections confirmed its utility for novel species screening, cluster delimitation, and automated artifact filtering (Figure 3).
+Applying `dddh` to three real bacterial collections confirmed its utility for cohort triage, clustering, and artifact filtering (Figure 3). In the `r mb_manifest$summary$unique_genomes`-genome *Microbacterium* cohort (`r format(mb_manifest$summary$pairs_evaluated, big.mark=",")` pairs), `--prefilter-ani 80.0 --prefilter-af 5.0` skipped `r format(mb_manifest$summary$prefiltered_pairs, big.mark=",")` distant pairs (`r sprintf("%.1f%%", 100 * mb_manifest$summary$prefiltered_pairs / mb_manifest$summary$pairs_evaluated)`) and aligned all `r format(mb_manifest$summary$status_counts$OK, big.mark=",")` candidate pairs in `r sprintf("%.0f", mb_manifest$summary$total_elapsed_ms / 1000)` s (Figure 3A). Nine references passed prefiltering against *Microbacterium* sp. FMA12, with *M. proteolyticum* CECT 8356 closest at `r sprintf("%.2f%%", fma12_top_row$dddh_f2_pct)` calibrated Formula 2 dDDH (Model C.I. `r sprintf("%.2f%%--%.2f%%", fma12_top_row$dddh_f2_ci_low, fma12_top_row$dddh_f2_ci_high)`; official GGDC 3.0 `r sprintf("%.1f%%", fma12_ggdc_row$ggdc_dddh_f2)`). This result flags FMA12 as a candidate novel species relative to the 172 cohort references pending formal TYGS and polyphasic confirmation.
 
-In the `r mb_manifest$summary$unique_genomes`-genome *Microbacterium* cohort (`r format(mb_manifest$summary$pairs_evaluated, big.mark=",")` pairs), `--prefilter-ani 80.0 --prefilter-af 5.0` skipped `r format(mb_manifest$summary$prefiltered_pairs, big.mark=",")` distant pairs (`r sprintf("%.1f%%", 100 * mb_manifest$summary$prefiltered_pairs / mb_manifest$summary$pairs_evaluated)`) and aligned all `r format(mb_manifest$summary$status_counts$OK, big.mark=",")` candidate pairs in `r sprintf("%.0f", mb_manifest$summary$total_elapsed_ms / 1000)` s (Figure 3A). Nine reference genomes passed prefiltering against laboratory isolate *Microbacterium* sp. FMA12. Its closest relative was *Microbacterium proteolyticum* CECT 8356 at `r sprintf("%.2f%%", fma12_top_row$dddh_f2_pct)` calibrated Formula 2 dDDH (Model C.I. `r sprintf("%.2f%%--%.2f%%", fma12_top_row$dddh_f2_ci_low, fma12_top_row$dddh_f2_ci_high)`). Official GGDC 3.0 returned `r sprintf("%.1f%%", fma12_ggdc_row$ggdc_dddh_f2)`, supporting novel species status well below 70%.
+Across `r st_manifest$summary$unique_genomes` Antarctic and reference *Streptomyces* genomes (`r format(st_manifest$summary$pairs_evaluated, big.mark=",")` pairs), `--prefilter-ani 85.0 --prefilter-af 5.0` skipped `r sprintf("%.1f%%", 100 * st_manifest$summary$prefiltered_pairs / st_manifest$summary$pairs_evaluated)` of comparisons and resolved `r nrow(st_cluster_summary)` species clusters at $d_4 \le 0.0364$ (six NCBI-anchored, `r st_isolate_clades` Antarctic isolate-only; Figure 3B). Model C.I. diagnostics flagged borderline pair P5369 vs. P12468 in Cluster C18 (`r sprintf("%.2f%%", p5369_row$dddh_f2_pct)` local vs. `r sprintf("%.1f%%", p5369_row$ggdc_dddh_f2)` GGDC 3.0; Model C.I. `r sprintf("[%.1f%%, %.1f%%]", p5369_row$dddh_f2_ci_low, p5369_row$dddh_f2_ci_high)` crossing 70%). Clustering was completely invariant to linkage choice (average, single, and complete linkage all produced 22 identical clusters with 100% pairwise Rand agreement) and prefilter fill distance (`1.0` vs. `0.50`; Table S5d). In FastME tree diagnostics, the largest complete unprefiltered clique (`r exp_d_summary$streptomyces_complete_clique_size` genomes) retained exact topological and branch-length fidelity inside the 99-genome masked tree (normalized Robinson--Foulds $= 0.0000$, cophenetic $r = 1.0000$). However, filling `r format(exp_d_summary$streptomyces_prefiltered_pairs, big.mark=",")` distant prefiltered pairs to `1.0` produced 19 negative deep branches (min `-0.0374`) and shifted deep splits at fill `0.50` (nRF $= `r sprintf("%.4f", exp_d_summary$default_vs_fill05_nrf)`$). Prefiltered FastME trees therefore suit local clade visualization rather than deep inter-clade phylogeny.
 
-Across `r st_manifest$summary$unique_genomes` Antarctic and reference *Streptomyces* genomes (`r format(st_manifest$summary$pairs_evaluated, big.mark=",")` pairs), `--prefilter-ani 85.0 --prefilter-af 5.0` skipped `r sprintf("%.1f%%", 100 * st_manifest$summary$prefiltered_pairs / st_manifest$summary$pairs_evaluated)` of comparisons and resolved `r nrow(st_cluster_summary)` 70% species clusters ($d_4 \le 0.0364$; Figure 3B). Six clusters contained NCBI reference genomes, whereas `r st_isolate_clades` comprised uncharacterized Antarctic isolates alone. Model C.I. diagnostics flagged borderline pair P5369 vs. P12468 in Cluster C18 (`r sprintf("%.2f%%", p5369_row$dddh_f2_pct)` local vs. `r sprintf("%.1f%%", p5369_row$ggdc_dddh_f2)` GGDC 3.0). Its Model C.I. (`r sprintf("[%.1f%%, %.1f%%]", p5369_row$dddh_f2_ci_low, p5369_row$dddh_f2_ci_high)`) crossed 70%, prioritizing this pair for confirmatory type-strain testing.
+Across all `r format(nrow(skani_all), big.mark=",")` `skani` edges (out of `r format(exp_d_summary$total_possible_895_pairs, big.mark=",")` possible pairs) in the 895-genome bacterial collection, `r format(artifact_edges_total, big.mark=",")` pairs triggered `SKANI_HIGH_ANI_LOW_AF` ($\text{ANI} \ge 95\%$, minimum $\text{AF} < 10\%$; Figure 3C). Setting `--prefilter-af 5.0` intercepted `r format(artifact_edges_blocked, big.mark=",")` (`r sprintf("%.2f%%", 100 * artifact_edges_blocked / artifact_edges_total)`) of those anomalous edges—including GCA_003243975.1 vs. GCA_003244105.1 (`r sprintf("%.1f%%", mobile_artifact_n56$panel_skani_ani)` ANI, `r sprintf("%.1f%%", mobile_artifact_n56$panel_skani_af_min)` AF, `r sprintf("%.2f%%", 100 * mobile_artifact_n56$local_mean_cov)` HSP coverage, inflated `r sprintf("%.1f%%", mobile_artifact_n56$ggdc_dddh_f2)` GGDC F2). Across the 91-pair 2D prefilter grid (Table S5c), `--prefilter-ani 80.0 --prefilter-af 5.0` retained all `r ci_pref91_row$success_count`/`r ci_pref91_row$trial_count` reliable $\ge 50\%$ GGDC pairs (100%, 95% CI `r sprintf("%.2f%%--%.2f%%", ci_pref91_row$clopper_pearson_low_pct, ci_pref91_row$clopper_pearson_high_pct)`) and all 32/32 reliable $\ge 70\%$ pairs. On the 895-genome collection, those same thresholds pruned `96.11%` of all 400,065 possible pairs.
 
-Profiling all `r format(nrow(skani_all), big.mark=",")` `skani` pairwise edges across 895 bacterial genomes exposed `r format(artifact_edges_total, big.mark=",")` `SKANI_HIGH_ANI_LOW_AF` ($\text{ANI} \ge 95\%$, minimum $\text{AF} < 10\%$) artifacts (Figure 3C). Of those anomalous edges, `r format(artifact_edges_blocked, big.mark=",")` (`r sprintf("%.2f%%", 100 * artifact_edges_blocked / artifact_edges_total)`) fell below 5% aligned fraction and were blocked by `--prefilter-af 5.0`. For example, GCA_003243975.1 vs. GCA_003244105.1 shared `r sprintf("%.1f%%", mobile_artifact_n56$panel_skani_ani)` `skani` ANI across only `r sprintf("%.1f%%", mobile_artifact_n56$panel_skani_af_min)` AF (`r sprintf("%.2f%%", 100 * mobile_artifact_n56$local_mean_cov)` local HSP coverage). This mobile element yielded an inflated `r sprintf("%.1f%%", mobile_artifact_n56$ggdc_dddh_f2)` GGDC 3.0 Formula 2 value despite differing taxa (`DELTA_GC_GT_1PCT`). Across the $n = 56$ prefilter grid, `--prefilter-ani 80.0 --prefilter-af 5.0` blocked that artifact while retaining all `r reliable_n56_retained`/`r reliable_n56_total` (zero false negatives) reliable $>50\%$ GGDC biological pairs.
-
-```{r fig3_mgen_cohorts, out.width="98%", fig.cap="Real bacterial cohort applications and 2D skani OGRI artifact guardrails. (A) Top-15 closest hits for Microbacterium sp. FMA12 (n = 173 cohort, 14,878 pairs) showing calibrated Formula 2 dDDH with Model C.I.s. (B) Size distribution of 22 calibrated 70% species clusters across 99 Antarctic and reference Streptomyces assemblies highlighting borderline pair P5369 vs. P12468 in C18. (C) 895-genome (skani ANI, min AF) landscape contrasting intercepted high-ANI, low-AF artifacts against 36/36 retained reliable (>50% F2) biological pairs."}
+```{r fig3_mgen_cohorts, out.width="98%", fig.cap="Real bacterial cohort applications and 2D skani OGRI artifact guardrails. (A) Top-15 closest hits for Microbacterium sp. FMA12 (n = 173 cohort, 14,878 pairs) with GGDC-calibrated model C.I.s. (B) Size distribution of 22 average-linkage 70% species clusters across 99 Streptomyces assemblies highlighting borderline pair P5369 vs. P12468 in C18. (C) 895-genome (skani ANI, min AF) landscape contrasting intercepted high-ANI, low-AF artifacts against retained reliable biological pairs."}
 knitr::include_graphics(fig3_path, rel_path = FALSE)
 ```
 
 # Discussion
 
-`dddh` closes the workflow gap between fast ANI sketchers and web-based GBDP platforms. It reproduces GGDC 3.0 Formula 2 dDDH within `r sprintf("%.4f", holdout_f2$mae)` pp strictly out-of-sample while running locally in dependency-free Rust with bounded memory and artifact guardrails. Across 91 validated pairs ($n = 56$ calibration plus $n = 35$ holdout), concordance reached 100.0% at both the 70% and 79% boundaries with 100.0% empirical Model C.I. coverage.
+`dddh` bridges the practical divide between ultra-fast ANI sketchers and web-based GBDP servers. Across 35 pre-specified unseen holdout pairs spanning four genera and 30.9%--71.5% G+C, native Rust Formula 2 predictions achieved `r sprintf("%.4f", holdout_f2$mae)` pp MAE and 100.0% concordance at the 70% and 79% cutoffs. Across all 91 pairs, `dddh` delivered 8- to 21-fold lower holdout error than calibrated 1,020-bp shredded ANIb and `skani` ANI while running 20-fold faster than ANIb.
 
-Two algorithmic choices drove this agreement with GGDC 3.0. First, query-coordinate BTOP greedy-with-trimming paired with alignment-column lengths outperformed dual-coordinate trimming fourfold in LOO-CV dDDH MAE and removed systematic drift in repetitive genomes. Second, log-distance logistic calibration with a quadratic variance envelope generalized across four bacterial genera (`r sprintf("%.1f%%--%.1f%%", holdout_gc_min, holdout_gc_max)` G+C) without refitting, maintaining `r sprintf("%.4f", boundary_f2$mae)` pp MAE across the 60%--80% species boundary.
+Three technical findings explain this accuracy and robustness. First, query-coordinate BTOP greedy-with-trimming paired with alignment-column lengths outperformed dual-coordinate trimming fourfold, greedy dropping nearly sevenfold (and 27-fold on $d_0$), and mean-span length accounting elevenfold, isolating the dominant algorithmic determinants of GGDC 3.0 Formula 2 parity. Second, grouped cross-validation across star hubs (`0.0631` pp MAE) and genera (`0.0838` pp MAE), alongside quasi-binomial and Beta regression comparisons, confirmed that our two-parameter log-distance calibration generalizes without star-hub overfitting. Third, controlled perturbations verified that Formula 2 tolerates 600-contig fragmentation (7 kb N50), 40% assembly incompleteness, and 15% foreign DNA with zero species-call flips. In contrast, 50 kb shared plasmids inflate unguarded Formula 2 to 70.8%--100.0% unless intercepted by 2D `(ANI, AF)` prefiltering and `LOW_COVERAGE_D4_UNRELIABLE` / `SKANI_HIGH_ANI_LOW_AF` guardrails.
 
-Our 895-genome landscape analysis also highlights why unguarded Formula 2 or one-dimensional ANI thresholds fail in automated cohort triage. Formula 2 ($d_4$) omits unaligned genome fractions to tolerate incomplete assemblies [@meierkolthoff2013]. Consequently, a conserved mobile element covering $<2\%$ of two unrelated chromosomes yields an artificially low $d_4$ and misleadingly high dDDH (56.3% for GCA_003243975.1 vs. GCA_003244105.1). Coupling `skani` sparse chaining [@shaw2023] with a 2D `(ANI, AF)` prefilter (`--prefilter-ani 80.0 --prefilter-af 5.0`) accelerated screening up to `r sprintf("%.2fx", mb_unpref_128$wall_clock_sec / mb_pref_128$wall_clock_sec)` and intercepted $>99.9\%$ of high-ANI, low-AF artifacts. Meanwhile, recall remained 100% on reliable biological pairs. Even without prefiltering, explicit QC flags alert analysts to low coverage, high-ANI/low-AF anomalies, G+C divergence ($>1\%$), and size asymmetry ($>2\times$) without distorting underlying distances.
+Five practical caveats should guide deployment. First, `dddh` is an independent clean-room implementation calibrated empirically to GGDC 3.0 outputs rather than wet-lab DDH measurements or official DSMZ infrastructure. Formal species descriptions must verify type-strain nomenclature through TYGS and GGDC [@meierkolthoff2019; @meierkolthoff2022; @freese2026] under minimal taxonomic standards [@chun2018; @riesco2024]. Second, prefilter speedups scale directly with cohort diversity (7.55x--7.86x at 8.2% pass rate vs. 2.72x--2.75x at 18.0% pass rate), and unprefiltered comparisons remain $O(N^2)$. Third, streaming FASTA QC keeps `dddh-core` parent RAM flat ($< 170$ MB for 128 *Microbacterium*), whereas whole-process-tree RAM scales with `--jobs` across concurrent `blastn` children (`0.63` GiB at 4 workers vs. `6.20` GiB at 18 *Streptomyces* workers). Users on 8--16 GiB laptops should therefore run `--jobs 4` to `--jobs 8`. Fourth, although FastME preserves exact topology within unprefiltered clades (`nRF = 0.0000`), filling distant prefiltered pairs to `1.0` introduces negative deep branches; deep inter-clade phylogenies should use unprefiltered matrices or whole-genome core alignments. Fifth, our holdout contained only two subspecies-positive ($\ge 79\%$) pairs (exact 95% sensitivity CI 15.8%--100%) and bacterial assemblies alone, while live multi-node PBS Pro execution awaits MetaCentrum maintenance completion. Future releases will expand subspecies, archaeal, and multi-node cluster benchmarks.
 
-Three practical boundaries qualify these findings. First, although `dddh` reproduces GGDC 3.0 closely across diverse bacterial clades, it is an independent clean-room implementation rather than an official DSMZ server. Formal species descriptions should therefore verify type-strain nomenclature through TYGS and GGDC [@meierkolthoff2019; @meierkolthoff2022; @freese2026] under current minimal standards [@chun2018; @riesco2024]. Second, unprefiltered whole-genome alignment scales quadratically ($O(N^2)$) with genome count. For cohorts exceeding several hundred assemblies, pairing 2D `skani` prefiltering with Nextflow DSL2 chunking across SLURM or PBS Pro nodes keeps wall time practical. Third, while our external holdout spanned 30.9%--71.5% bacterial G+C, future work should extend zero-refit benchmarking to archaeal genomes and extreme-G+C clades as curated type-strain panels expand.
-
-For routine microbial genomics, we recommend running `dddh` with `--preset ggdc3 --calibrate --prefilter-ani 80.0 --prefilter-af 5.0` to triage large draft collections locally. Analysts can then inspect flagged borderline pairs (Model C.I.s crossing 70%) and advance priority isolates to TYGS or GGDC for formal validation. Overall, `dddh` unifies verified GBDP Formula 2 parity, zero-R execution, bounded streaming memory, and atomic HPC caching inside a Bioconda-ready Rust engine for reproducible cohort-scale dDDH analysis.
+For routine microbial genomics, we recommend running `dddh` with `--preset ggdc3 --calibrate --prefilter-ani 80.0 --prefilter-af 5.0` (using `--jobs 4`--`8` on laptops or higher on servers) to triage draft collections locally. Analysts can then inspect flagged borderline pairs (Model C.I.s crossing 70%) and advance priority candidates to TYGS and GGDC for formal validation.
 
 # Funding information
 
